@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileText,
   Download,
@@ -11,6 +11,7 @@ import {
   ExternalLink,
   AlertCircle,
   Plus,
+  X,
 } from 'lucide-react';
 import {
   DocumentItem,
@@ -18,6 +19,7 @@ import {
   MemberUser,
 } from '../types';
 import { validateDocumentUrl } from '../urlValidation';
+import { matchesVietnameseSearch } from '../searchUtils';
 
 interface DocumentsSectionProps {
   documents: DocumentItem[];
@@ -28,6 +30,9 @@ interface DocumentsSectionProps {
   onIncrementDownload: (docId: string) => void;
   canPublishDocuments?: boolean;
   onOpenDocumentPublisher?: () => void;
+  initialSearchQuery?: string;
+  highlightedDocId?: string | null;
+  onClearDocumentFocus?: () => void;
 }
 
 export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
@@ -39,13 +44,33 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
   onIncrementDownload,
   canPublishDocuments = false,
   onOpenDocumentPublisher,
+  initialSearchQuery = '',
+  highlightedDocId = null,
+  onClearDocumentFocus,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [noticeToast, setNoticeToast] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (highlightedDocId) {
+      setSelectedCategory('all');
+      if (initialSearchQuery) {
+        setSearchQuery(initialSearchQuery);
+      }
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById(`doc-card-${highlightedDocId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [highlightedDocId, initialSearchQuery]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setNoticeToast({ type, text });
@@ -59,6 +84,8 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
     { id: 'giao-an', label: 'Giáo Án & Phân Phối' },
     { id: 'de-thi', label: 'Đề Thi & Đáp Án' },
     { id: 'van-ban', label: 'Thông Tư & Văn Bản' },
+    { id: 'ke-hoach', label: 'Kế Hoạch Giáo Dục' },
+    { id: 'chuyen-de', label: 'Chuyên Đề' },
     { id: 'tap-huan', label: 'Tập Huấn GDPT 2018' },
     { id: 'stem', label: 'Bài Giảng STEM' },
     { id: 'hoc-sinh', label: 'Học Sinh Ôn Luyện' },
@@ -67,12 +94,15 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
   const filteredDocs = documents.filter((d) => {
     const matchesCat =
       selectedCategory === 'all' || d.category === selectedCategory;
-    const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      d.title.toLowerCase().includes(q) ||
-      d.description.toLowerCase().includes(q) ||
-      d.uploaderName.toLowerCase().includes(q);
+    const matchesSearch = matchesVietnameseSearch(searchQuery, [
+      d.title,
+      d.description,
+      d.categoryLabel,
+      d.uploaderName,
+      d.fileType,
+      d.category,
+      d.uploadDate,
+    ]);
     return matchesCat && matchesSearch;
   });
 
@@ -233,24 +263,70 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm giáo án, đề thi, tài liệu..."
-            className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-full pl-9 pr-4 py-2 text-xs text-slate-800"
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              if (highlightedDocId && onClearDocumentFocus) {
+                onClearDocumentFocus();
+              }
+            }}
+            placeholder="Tìm giáo án, kế hoạch, đề thi..."
+            className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-full pl-9 pr-8 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
           />
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-2.5" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-2.5 pointer-events-none" />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                onClearDocumentFocus?.();
+              }}
+              aria-label="Xóa từ khóa tìm tài liệu"
+              className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Documents List */}
+      {filteredDocs.length === 0 ? (
+        <div className="text-center py-16 bg-white border border-slate-200 rounded-3xl p-8 space-y-3">
+          <p className="text-slate-600 text-sm font-medium">
+            {searchQuery.trim()
+              ? `Không tìm thấy tài liệu nào phù hợp với từ khóa "${searchQuery.trim()}".`
+              : 'Chưa có tài liệu nào trong danh mục này.'}
+          </p>
+          {(searchQuery.trim() || selectedCategory !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedCategory('all');
+                onClearDocumentFocus?.();
+              }}
+              className="inline-flex items-center bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-4 py-2 rounded-xl cursor-pointer transition-colors"
+            >
+              Hiển thị tất cả tài liệu
+            </button>
+          )}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredDocs.map((docItem) => {
           const urlCheck = validateDocumentUrl(docItem.downloadUrl);
           const hasValidRealUrl = Boolean(urlCheck.valid && urlCheck.normalizedUrl);
+          const isHighlighted = highlightedDocId === docItem.id;
 
           return (
             <div
               key={docItem.id}
-              className="relative group bg-white border border-slate-200 hover:border-emerald-500 rounded-2xl p-5 shadow-xs hover:shadow-lg transition-all flex flex-col justify-between"
+              id={`doc-card-${docItem.id}`}
+              className={`relative group bg-white border rounded-2xl p-5 shadow-xs hover:shadow-lg transition-all flex flex-col justify-between ${
+                isHighlighted
+                  ? 'border-emerald-600 ring-4 ring-emerald-200 shadow-lg'
+                  : 'border-slate-200 hover:border-emerald-500'
+              }`}
             >
               {isAdmin && (
                 <button
@@ -370,6 +446,7 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
           );
         })}
       </div>
+      )}
     </div>
   );
 };

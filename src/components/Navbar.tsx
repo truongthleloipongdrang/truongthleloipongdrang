@@ -44,6 +44,8 @@ import {
   NEW_FEEDBACK_NOTIFICATION_EVENT,
 } from '../feedbackStorage';
 
+import { cleanSearchQuery } from '../searchUtils';
+
 interface NavbarProps {
   currentSection: NavSection;
   onNavigate: (section: NavSection) => void;
@@ -62,6 +64,8 @@ interface NavbarProps {
   onOpenAdmissionsSummary?: () => void;
   currentUserRole?: UserRoleRecord | null;
   onOpenTeacherWorkspace?: () => void;
+  globalSearchQuery?: string;
+  onGlobalSearch?: (query: string) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -82,6 +86,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAdmissionsSummary,
   currentUserRole = null,
   onOpenTeacherWorkspace,
+  globalSearchQuery = '',
+  onGlobalSearch,
 }) => {
   const canOpenTeacherWorkspace = Boolean(
     currentMember &&
@@ -92,9 +98,14 @@ export const Navbar: React.FC<NavbarProps> = ({
     currentMember && !isAdmin && isAdminOrSuperAdminRecord(currentUserRole)
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(globalSearchQuery);
   const [showNotificationMenu, setShowNotificationMenu] = useState(false);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setSearchQuery(globalSearchQuery);
+  }, [globalSearchQuery]);
 
   const [registrations, setRegistrations] = useState<AdmissionRegistration[]>(() =>
     getStoredRegistrations()
@@ -189,10 +200,16 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (searchQuery.trim()) {
-      onNavigate('news');
-      setMobileMenuOpen(false);
+    const cleaned = cleanSearchQuery(searchQuery);
+    setSearchQuery(cleaned);
+    if (onGlobalSearch) {
+      onGlobalSearch(cleaned);
+    } else {
+      onNavigate('search');
     }
+    setMobileMenuOpen(false);
+    setMobileSearchOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
@@ -707,15 +724,32 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Quick Search & Hotline on Desktop */}
           <div className="hidden lg:flex items-center space-x-3">
-            <form onSubmit={handleSearchSubmit} className="relative w-52 xl:w-64">
+            <form onSubmit={handleSearchSubmit} className="relative w-56 xl:w-68" role="search" aria-label="Tìm kiếm toàn website">
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm tin tức, tài liệu..."
-                className="w-full bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 focus:border-emerald-600 rounded-full pl-9 pr-3.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs transition-all"
+                aria-label="Tìm tin tức, tài liệu"
+                className="w-full bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 focus:border-emerald-600 rounded-full pl-9 pr-8 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs transition-all"
               />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <button
+                type="submit"
+                aria-label="Thực hiện tìm kiếm"
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-700 transition-colors cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Xóa từ khóa"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </form>
 
             <a
@@ -730,14 +764,27 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Mobile Actions: Search & Menu toggle */}
           <div className="lg:hidden flex items-center space-x-2">
             <button
-              onClick={() => handleNavClick('student-lookup')}
-              className="inline-flex sm:hidden items-center p-2 rounded-xl text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
-              title="Tra cứu học sinh"
+              type="button"
+              onClick={() => {
+                setMobileSearchOpen((prev) => !prev);
+                setMobileMenuOpen(false);
+              }}
+              className={`inline-flex items-center p-2 rounded-xl transition-colors cursor-pointer ${
+                mobileSearchOpen || currentSection === 'search'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
+              }`}
+              title="Tìm kiếm toàn website"
+              aria-label="Mở ô tìm kiếm toàn website"
             >
               <Search className="w-4 h-4" />
             </button>
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(!mobileMenuOpen);
+                setMobileSearchOpen(false);
+              }}
               className="p-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 transition-colors cursor-pointer"
               aria-label="Toggle menu"
             >
@@ -745,6 +792,41 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Inline Mobile Search Bar */}
+        {mobileSearchOpen && (
+          <form onSubmit={handleSearchSubmit} className="lg:hidden mt-2.5 pt-2.5 border-t border-emerald-100" role="search">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tin tức, hoạt động, ảnh, tài liệu..."
+                  className="w-full bg-slate-50 focus:bg-white border border-emerald-300 focus:border-emerald-600 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                />
+                <Search className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa từ khóa"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-3.5 py-2 rounded-xl text-xs shrink-0 cursor-pointer"
+              >
+                Tìm
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* 3. Primary Navigation Ribbon (Thanh Điều Hướng Ngang Đẳng Cấp Cho Desktop) */}
@@ -793,16 +875,34 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* 4. Mobile Drawer Menu */}
       {mobileMenuOpen && (
         <div className="lg:hidden bg-white border-b border-emerald-100 px-4 pt-3 pb-6 shadow-xl animate-in slide-in-from-top duration-200">
-          <form onSubmit={handleSearchSubmit} className="mb-4">
-            <div className="relative">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm tin tức, thông báo, tài liệu..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-emerald-600"
-              />
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          <form onSubmit={handleSearchSubmit} className="mb-4" role="search">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tin tức, thông báo, tài liệu..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-8 py-2 text-sm focus:outline-emerald-600"
+                />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa từ khóa"
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-3.5 py-2 rounded-lg text-xs shrink-0 cursor-pointer"
+              >
+                Tìm
+              </button>
             </div>
           </form>
 

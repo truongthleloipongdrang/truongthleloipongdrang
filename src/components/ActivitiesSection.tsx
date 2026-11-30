@@ -17,9 +17,11 @@ import {
   Images,
   Video,
   Settings2,
+  Search,
 } from 'lucide-react';
 import { ActivityItem, EditableCardPayload } from '../types';
 import { getActivityCategoryLabel, parseYouTubeUrl } from '../mediaHelpers';
+import { matchesVietnameseSearch } from '../searchUtils';
 
 interface ActivitiesSectionProps {
   activities: ActivityItem[];
@@ -27,6 +29,8 @@ interface ActivitiesSectionProps {
   onEditCard: (payload: EditableCardPayload) => void;
   onToggleHighlightActivity?: (actId: string) => void;
   onOpenActivitiesManager?: () => void;
+  initialSelectedActivityId?: string | null;
+  onClearInitialActivity?: () => void;
 }
 
 export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
@@ -35,10 +39,23 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   onEditCard,
   onToggleHighlightActivity,
   onOpenActivitiesManager,
+  initialSelectedActivityId = null,
+  onClearInitialActivity,
 }) => {
   const [filterCategory, setFilterCategory] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedActivity, setSelectedActivity] = useState<ActivityItem | null>(null);
   const [activeModalImage, setActiveModalImage] = useState<string>('');
+
+  useEffect(() => {
+    if (!initialSelectedActivityId) return;
+    const target = activities.find((a) => a.id === initialSelectedActivityId);
+    if (target) {
+      setSelectedActivity(target);
+      setActiveModalImage(target.imageUrl);
+      onClearInitialActivity?.();
+    }
+  }, [initialSelectedActivityId, activities, onClearInitialActivity]);
 
   // Close modal on Escape key
   useEffect(() => {
@@ -67,10 +84,19 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
     { id: 'chuyen-doi-so', label: 'Chuyển đổi số', icon: Monitor },
   ];
 
-  const filtered =
-    filterCategory === 'all'
-      ? activities
-      : activities.filter((a) => a.category === filterCategory);
+  const filtered = activities.filter((a) => {
+    const matchesCat = filterCategory === 'all' || a.category === filterCategory;
+    const matchesQuery = matchesVietnameseSearch(searchTerm, [
+      a.title,
+      a.description,
+      a.content,
+      a.categoryLabel,
+      getActivityCategoryLabel(a.category),
+      a.category,
+      a.date,
+    ]);
+    return matchesCat && matchesQuery;
+  });
 
   const selectedGalleryImages = selectedActivity
     ? Array.from(
@@ -114,31 +140,71 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
         )}
       </div>
 
-      {/* 2. Category Filter Tabs */}
-      <div className="flex items-center justify-center space-x-2 overflow-x-auto pb-1 text-xs font-bold">
-        {categories.map((cat) => {
-          const Icon = cat.icon;
-          return (
+      {/* 2. Search & Category Filter Tabs */}
+      <div className="space-y-4">
+        <div className="max-w-md mx-auto relative">
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Tìm hoạt động văn nghệ, STEM, ngoại khóa, thể thao..."
+            className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-full pl-10 pr-9 py-2.5 text-xs text-slate-900 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+          />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          {searchTerm && (
             <button
-              key={cat.id}
-              onClick={() => setFilterCategory(cat.id)}
-              className={`inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
-                filterCategory === cat.id
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
-              }`}
+              type="button"
+              onClick={() => setSearchTerm('')}
+              aria-label="Xóa từ khóa tìm hoạt động"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              {Icon && <Icon className="w-3.5 h-3.5" />}
-              <span>{cat.label}</span>
+              <X className="w-3.5 h-3.5" />
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        <div className="flex items-center justify-start md:justify-center space-x-2 overflow-x-auto pb-1 text-xs font-bold">
+          {categories.map((cat) => {
+            const Icon = cat.icon;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setFilterCategory(cat.id)}
+                className={`inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  filterCategory === cat.id
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
+                }`}
+              >
+                {Icon && <Icon className="w-3.5 h-3.5" />}
+                <span>{cat.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* 3. Activities Grid */}
       {filtered.length === 0 ? (
-        <div className="text-center py-12 bg-white border border-slate-200 rounded-3xl text-slate-500 text-sm">
-          Chưa có hoạt động nào trong danh mục này.
+        <div className="text-center py-12 bg-white border border-slate-200 rounded-3xl text-slate-600 text-sm space-y-3 px-6">
+          <p className="font-medium">
+            {searchTerm.trim()
+              ? `Không tìm thấy hoạt động nào phù hợp với từ khóa "${searchTerm.trim()}".`
+              : 'Chưa có hoạt động nào trong danh mục này.'}
+          </p>
+          {(searchTerm.trim() || filterCategory !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setFilterCategory('all');
+              }}
+              className="inline-flex items-center bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-4 py-2 rounded-xl cursor-pointer transition-colors"
+            >
+              Xem tất cả hoạt động
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
