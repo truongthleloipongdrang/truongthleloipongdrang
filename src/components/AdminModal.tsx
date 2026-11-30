@@ -24,13 +24,14 @@ import {
   isAdminOrSuperAdminRecord,
   isSuperAdminRecord,
 } from '../rbacTypes';
+import { detectDuplicateEditorialIds } from '../rbacStore';
 import { AdminAccountsPermissionsManager } from './AdminAccountsPermissionsManager';
 import { AdminEditorialLogsPanel } from './AdminEditorialLogsPanel';
 import {
   AdminEditorialContentManager,
   EditorialSectionFilter,
 } from './AdminEditorialContentManager';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Lock,
@@ -233,6 +234,28 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     granularGalleryCount +
     granularDocumentsCount +
     granularSectionsCount;
+
+  // Phát hiện không phá hủy các ID trùng nhau giữa siteData/publicContent và 5 collection giáo viên
+  const duplicateIdConflicts = useMemo(
+    () => detectDuplicateEditorialIds(content, granularBundle),
+    [content, granularBundle]
+  );
+  const duplicateNewsConflicts = useMemo(
+    () => duplicateIdConflicts.filter((c) => c.kind === 'news'),
+    [duplicateIdConflicts]
+  );
+  const duplicateActivityConflicts = useMemo(
+    () => duplicateIdConflicts.filter((c) => c.kind === 'activities'),
+    [duplicateIdConflicts]
+  );
+  const duplicateGalleryConflicts = useMemo(
+    () => duplicateIdConflicts.filter((c) => c.kind === 'gallery' || c.kind === 'galleryAlbums'),
+    [duplicateIdConflicts]
+  );
+  const duplicateDocumentConflicts = useMemo(
+    () => duplicateIdConflicts.filter((c) => c.kind === 'documents'),
+    [duplicateIdConflicts]
+  );
 
   // Admissions registrations state
   const [admissionsList, setAdmissionsList] = useState<AdmissionRegistration[]>(() =>
@@ -816,6 +839,66 @@ export const AdminModal: React.FC<AdminModalProps> = ({
           savedStudentsCount = verifiedStudents.length;
         }
 
+        // Chặn ghi nhầm bài viết trùng ID với bài đăng giáo viên vào siteData/publicContent
+        // (vì website ưu tiên dữ liệu từ 5 collection phân quyền, nên ghi vào siteData/publicContent sẽ không hiện thay đổi)
+        if (granularBundle) {
+          const modifiedCollidingEntries: string[] = [];
+          const checkCollisions = <T extends { id: string; title?: string }>(
+            draftArr: T[],
+            baseArr: T[],
+            granularIds: Set<string>,
+            collectionLabel: string
+          ) => {
+            const baseMap = new Map(baseArr.map((item) => [item.id, item]));
+            for (const item of draftArr) {
+              if (!granularIds.has(item.id)) continue;
+              const prev = baseMap.get(item.id);
+              if (!prev || JSON.stringify(item) !== JSON.stringify(prev)) {
+                modifiedCollidingEntries.push(
+                  `${collectionLabel}/${item.id} ("${item.title || item.id}")`
+                );
+              }
+            }
+          };
+
+          checkCollisions(
+            draft.news,
+            content.news,
+            new Set(granularBundle.newsItems.map((i) => i.id)),
+            'newsItems'
+          );
+          checkCollisions(
+            draft.activities,
+            content.activities,
+            new Set(granularBundle.activityItems.map((i) => i.id)),
+            'activityItems'
+          );
+          checkCollisions(
+            draft.gallery,
+            content.gallery,
+            new Set(granularBundle.galleryItems.filter((i) => i.itemType === 'photo').map((i) => i.id)),
+            'galleryItems'
+          );
+          checkCollisions(
+            draft.galleryAlbums || [],
+            content.galleryAlbums || [],
+            new Set(granularBundle.galleryItems.filter((i) => i.itemType === 'album').map((i) => i.id)),
+            'galleryItems'
+          );
+          checkCollisions(
+            draft.documents,
+            content.documents,
+            new Set(granularBundle.documentItems.map((i) => i.id)),
+            'documentItems'
+          );
+
+          if (modifiedCollidingEntries.length > 0) {
+            throw new Error(
+              `Không thể lưu các mục trùng ID với bài đăng giáo viên vào siteData/publicContent (${modifiedCollidingEntries.join(', ')}). Vui lòng chuyển sang tab "📝 Bài Đăng Giáo Viên" để chỉnh sửa trực tiếp bản ghi gốc trên Cloud Firestore.`
+            );
+          }
+        }
+
         const contentToPublish: SiteContent = {
           ...draft,
           contentManaged: true,
@@ -828,14 +911,31 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         }
 
         await saveOnlineContent(contentToPublish);
+
+        // Xác minh bắt buộc sau khi lưu: đọc lại siteData/publicContent từ Cloud Firestore
+        const verifiedRemote = await loadOnlineContent();
+        if (
+          !verifiedRemote ||
+          !verifiedRemote.schoolInfo ||
+          verifiedRemote.contentManaged !== true ||
+          (verifiedRemote.news?.length ?? -1) !== contentToPublish.news.length ||
+          (verifiedRemote.activities?.length ?? -1) !== contentToPublish.activities.length ||
+          (verifiedRemote.gallery?.length ?? -1) !== contentToPublish.gallery.length ||
+          (verifiedRemote.documents?.length ?? -1) !== contentToPublish.documents.length
+        ) {
+          throw new Error(
+            'Xác minh sau khi lưu thất bại: Dữ liệu đọc lại từ siteData/publicContent trên Cloud Firestore chưa khớp với nội dung vừa gửi. Vui lòng thử lưu lại.'
+          );
+        }
+
         setDraft((prev) => ({ ...prev, contentManaged: true }));
         onSaveContent(contentToPublish, true);
         setStatusMsg({
           type: 'success',
           text:
             savedStudentsCount !== null
-              ? `Đã lưu và đối chiếu thành công ${savedStudentsCount} hồ sơ học sinh cùng nội dung website lên Firebase.`
-              : 'Đã lưu nội dung công khai lên Firebase thành công. Dữ liệu học sinh riêng tư vẫn được giữ nguyên an toàn.',
+              ? `Đã lưu và đối chiếu xác minh thành công ${savedStudentsCount} hồ sơ học sinh cùng nội dung website trên Firebase.`
+              : 'Đã lưu và đối chiếu xác minh nội dung công khai trên Firebase thành công. Dữ liệu học sinh riêng tư vẫn được giữ nguyên an toàn.',
         });
       } else {
         throw new Error('Chưa đăng nhập Firebase Authentication. Không thể lưu dữ liệu lên hệ thống Production.');
@@ -1964,6 +2064,21 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     </div>
                   )}
 
+                  {duplicateNewsConflicts.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Phát hiện {duplicateNewsConflicts.length} tin trùng ID giữa dữ liệu cũ và bài đăng giáo viên (không tự động xóa):
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-900">
+                        {duplicateNewsConflicts.map((c) => `${c.id} (${c.granularTitle})`).join(' • ')} — Website đang hiển thị bản ghi tại{' '}
+                        <code className="bg-amber-100 px-1 rounded">newsItems</code>. Hãy chỉnh sửa trong mục <strong>Bài Đăng Giáo Viên</strong>.
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-3">
                     {draft.news.map((item, idx) => (
                       <div
@@ -2137,6 +2252,19 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       </button>
                     </div>
                   )}
+                  {duplicateActivityConflicts.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Phát hiện {duplicateActivityConflicts.length} hoạt động trùng ID giữa dữ liệu cũ và bộ sưu tập giáo viên (không tự động xóa):
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-900">
+                        {duplicateActivityConflicts.map((c) => `${c.id} (${c.granularTitle})`).join(' • ')} — Hãy chỉnh sửa tại mục <strong>Bài Đăng Giáo Viên</strong>.
+                      </div>
+                    </div>
+                  )}
                   <AdminActivitiesManager
                     isAdmin={isAdmin}
                     activities={draft.activities}
@@ -2178,6 +2306,19 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       >
                         Sửa {granularGalleryCount} Ảnh/Album Giáo Viên →
                       </button>
+                    </div>
+                  )}
+                  {duplicateGalleryConflicts.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Phát hiện {duplicateGalleryConflicts.length} ảnh/album trùng ID giữa dữ liệu cũ và bộ sưu tập giáo viên (không tự động xóa):
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-900">
+                        {duplicateGalleryConflicts.map((c) => `${c.id} (${c.granularTitle})`).join(' • ')} — Hãy chỉnh sửa tại mục <strong>Bài Đăng Giáo Viên</strong>.
+                      </div>
                     </div>
                   )}
                   <AdminGalleryManager
@@ -2222,6 +2363,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   isPreviewMode={isPreviewSession}
                   currentRoleRecord={currentRoleRecord}
                   initialSectionFilter={editorialSectionFilter}
+                  legacyContent={content}
                   onGranularContentMutated={async () => {
                     if (onGranularContentMutated) {
                       await onGranularContentMutated();
@@ -2954,6 +3096,20 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {duplicateDocumentConflicts.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Phát hiện {duplicateDocumentConflicts.length} tài liệu trùng ID giữa dữ liệu cũ và bộ sưu tập giáo viên (không tự động xóa):
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-900">
+                        {duplicateDocumentConflicts.map((c) => `${c.id} (${c.granularTitle})`).join(' • ')} — Hãy chỉnh sửa tại mục <strong>Bài Đăng Giáo Viên</strong>.
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-3.5">
                     {draft.documents.map((doc, idx) => (

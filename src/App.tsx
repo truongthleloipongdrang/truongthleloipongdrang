@@ -292,20 +292,36 @@ export default function App() {
   );
   const [granularBundle, setGranularBundle] = useState<GranularPublicBundle | null>(null);
 
-  const refreshPublishedGranularContent = useCallback(async () => {
-    if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) return;
-    try {
-      const bundle = await fetchPublishedGranularContent();
-      setGranularBundle(bundle);
-    } catch (err) {
-      console.warn('Không tải được nội dung phân quyền từ Firestore:', err);
-    }
-  }, []);
+  const refreshPublishedGranularContent = useCallback(
+    async (options?: { throwOnError?: boolean }) => {
+      if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) return;
+      try {
+        const bundle = await fetchPublishedGranularContent();
+        setGranularBundle(bundle);
+      } catch (err) {
+        console.warn('Không tải được nội dung phân quyền từ Firestore:', err);
+        if (options?.throwOnError) {
+          throw err;
+        }
+      }
+    },
+    []
+  );
 
   const effectivePublicContent = React.useMemo(
     () => mergeGranularBundleOntoContent(content, granularBundle),
     [content, granularBundle]
   );
+
+  // Đồng bộ ngay bài viết tin tức đang mở xem chi tiết khi Quản trị viên / Giáo viên vừa chỉnh sửa
+  useEffect(() => {
+    setSelectedNews((prev) => {
+      if (!prev) return null;
+      const refreshed = effectivePublicContent.news.find((n) => n.id === prev.id);
+      if (!refreshed) return prev;
+      return JSON.stringify(refreshed) === JSON.stringify(prev) ? prev : refreshed;
+    });
+  }, [effectivePublicContent.news]);
 
   // Tải kết quả học tập CHỈ của con em phụ huynh đã liên kết trong /parentLinks/{uid}
   const loadLinkedParentChildren = useCallback(async (uid: string) => {
@@ -965,15 +981,15 @@ export default function App() {
               getActiveAdminActorOptions()
             )
               .then(async () => {
-                await refreshPublishedGranularContent();
+                await refreshPublishedGranularContent({ throwOnError: true });
                 setAdminNotice(
-                  `✅ Đã cập nhật trực tiếp bài viết "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                  `✅ Đã lưu và xác minh trực tiếp bài viết "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
                 setAdminNotice(`❌ CHƯA lưu bài viết giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 4500);
+            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1039,15 +1055,15 @@ export default function App() {
               getActiveAdminActorOptions()
             )
               .then(async () => {
-                await refreshPublishedGranularContent();
+                await refreshPublishedGranularContent({ throwOnError: true });
                 setAdminNotice(
-                  `✅ Đã cập nhật trực tiếp hoạt động "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                  `✅ Đã lưu và xác minh trực tiếp hoạt động "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
                 setAdminNotice(`❌ CHƯA lưu hoạt động giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 4500);
+            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1252,15 +1268,15 @@ export default function App() {
               getActiveAdminActorOptions()
             )
               .then(async () => {
-                await refreshPublishedGranularContent();
+                await refreshPublishedGranularContent({ throwOnError: true });
                 setAdminNotice(
-                  `✅ Đã cập nhật trực tiếp tài liệu "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                  `✅ Đã lưu và xác minh trực tiếp tài liệu "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
                 setAdminNotice(`❌ CHƯA lưu tài liệu giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 4500);
+            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1302,15 +1318,15 @@ export default function App() {
               getActiveAdminActorOptions()
             )
               .then(async () => {
-                await refreshPublishedGranularContent();
+                await refreshPublishedGranularContent({ throwOnError: true });
                 setAdminNotice(
-                  `✅ Đã cập nhật trực tiếp "${updatedCard.title}" trong Thư viện ảnh trên Firestore.`
+                  `✅ Đã lưu và xác minh trực tiếp "${updatedCard.title}" trong Thư viện ảnh trên Firestore.`
                 );
               })
               .catch((e) =>
                 setAdminNotice(`❌ CHƯA lưu thư viện ảnh lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 4500);
+            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1394,20 +1410,28 @@ export default function App() {
         break;
     }
 
-    setContent(nextContent);
     if (isPreviewMode) {
       // Chế độ preview AI Studio: CHỈ thay đổi React state trong bộ nhớ, KHÔNG ghi localStorage hoặc Firestore production
+      setContent(nextContent);
       setAdminNotice(`[Xem trước AI Studio]: Đã cập nhật thẻ "${updatedCard.title}" trong bộ nhớ tạm (không ghi localStorage / Firestore).`);
     } else if (isOnlineAuthenticated()) {
-      setAdminNotice('Đang lưu nội dung lên Firebase...');
+      setAdminNotice('⏳ Đang lưu và xác minh nội dung trên Firebase...');
       void saveOnlineContent(nextContent)
-        .then(() => setAdminNotice('Đã lưu nội dung công khai lên Firebase.'))
-        .catch((e) => setAdminNotice(`CHƯA lưu lên Firebase: ${e.message}`));
+        .then(async () => {
+          const verified = await loadOnlineContent();
+          if (!verified || !verified.schoolInfo) {
+            throw new Error('Không đọc lại được siteData/publicContent sau khi lưu để xác minh.');
+          }
+          setContent(nextContent);
+          setAdminNotice('✅ Đã lưu và xác minh nội dung công khai trên Firebase.');
+        })
+        .catch((e) => setAdminNotice(`❌ CHƯA lưu lên Firebase: ${e.message}`));
     } else {
+      setContent(nextContent);
       saveSiteContentLocal(nextContent);
       setAdminNotice(`Đã cập nhật thẻ: "${updatedCard.title}" trên trình duyệt.`);
     }
-    setTimeout(() => setAdminNotice(null), 3500);
+    setTimeout(() => setAdminNotice(null), 4500);
   };
 
   // Nhanh chóng bật/tắt ghim bài đăng nổi bật lên Trang Chủ
@@ -1436,7 +1460,7 @@ export default function App() {
         getActiveAdminActorOptions()
       )
         .then(async () => {
-          await refreshPublishedGranularContent();
+          await refreshPublishedGranularContent({ throwOnError: true });
           setAdminNotice(
             nextFeatured
               ? `✅ Đã ghim "${existingGranularNews.title}" lên Trang Chủ (Firestore).`
@@ -2015,7 +2039,7 @@ export default function App() {
         initialTab={adminInitialTab}
         currentRoleRecord={adminRoleRecord || currentUserRole}
         granularBundle={granularBundle}
-        onGranularContentMutated={refreshPublishedGranularContent}
+        onGranularContentMutated={() => refreshPublishedGranularContent({ throwOnError: true })}
         onOpenTeacherWorkspace={() => {
           setTeacherInitialSection(undefined);
           setIsTeacherWorkspaceOpen(true);
@@ -2074,7 +2098,7 @@ export default function App() {
             siteContent={effectivePublicContent}
             initialSection={teacherInitialSection}
             preferAdminRestSession={useAdminRest}
-            onContentMutated={refreshPublishedGranularContent}
+            onContentMutated={() => refreshPublishedGranularContent({ throwOnError: true })}
           />
         );
       })()}

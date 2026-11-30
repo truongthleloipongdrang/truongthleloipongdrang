@@ -1146,6 +1146,7 @@ function parseNewsDoc(d: Record<string, any>): FirestoreNewsItem {
     updatedAt: String(d.updatedAt || ''),
     updatedByUid: d.updatedByUid ? String(d.updatedByUid) : undefined,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
+    lastLogId: d.lastLogId ? String(d.lastLogId) : undefined,
   };
 }
 
@@ -1170,6 +1171,7 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
     updatedAt: String(d.updatedAt || ''),
     updatedByUid: d.updatedByUid ? String(d.updatedByUid) : undefined,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
+    lastLogId: d.lastLogId ? String(d.lastLogId) : undefined,
   };
 }
 
@@ -1200,6 +1202,7 @@ function parseGalleryDoc(d: Record<string, any>): FirestoreGalleryRecord {
     updatedAt: String(d.updatedAt || ''),
     updatedByUid: d.updatedByUid ? String(d.updatedByUid) : undefined,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
+    lastLogId: d.lastLogId ? String(d.lastLogId) : undefined,
   };
 }
 
@@ -1224,6 +1227,7 @@ function parseDocumentDoc(d: Record<string, any>): FirestoreDocumentRecord {
     updatedAt: String(d.updatedAt || ''),
     updatedByUid: d.updatedByUid ? String(d.updatedByUid) : undefined,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
+    lastLogId: d.lastLogId ? String(d.lastLogId) : undefined,
   };
 }
 
@@ -1250,6 +1254,7 @@ function parseSectionContentDoc(d: Record<string, any>): FirestoreSectionContent
     updatedAt: String(d.updatedAt || ''),
     updatedByUid: d.updatedByUid ? String(d.updatedByUid) : undefined,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
+    lastLogId: d.lastLogId ? String(d.lastLogId) : undefined,
   };
 }
 
@@ -1295,7 +1300,7 @@ async function fetchPublishedAndOwnDrafts(
   isAdminActor: boolean
 ): Promise<Record<string, any>[]> {
   if (isAdminActor) {
-    return listCollectionRest(collectionName, actor.idToken, 5).catch(() => []);
+    return listCollectionRest(collectionName, actor.idToken, 5);
   }
   const [published, mine] = await Promise.all([
     queryPublishedCollectionRest(collectionName, actor.idToken).catch(() => []),
@@ -1311,6 +1316,55 @@ async function fetchPublishedAndOwnDrafts(
     if (id) map.set(id, item);
   }
   return Array.from(map.values());
+}
+
+/**
+ * Đọc lại trực tiếp bản ghi từ Cloud Firestore sau khi commit và đối chiếu từng trường đã chỉnh sửa.
+ * Chỉ xác nhận thành công khi dữ liệu đọc lại trên Firestore khớp hoàn toàn.
+ */
+async function verifyPersistedEditorialDoc(
+  collectionName: string,
+  docId: string,
+  idToken: string,
+  expectedFields: Record<string, unknown>
+): Promise<Record<string, any>> {
+  const persisted = await fetchDocRest(collectionName, docId, idToken);
+  if (!persisted) {
+    throw new Error(
+      `Xác minh sau khi lưu thất bại: Không tìm thấy bản ghi ${collectionName}/${docId} trên Cloud Firestore sau khi ghi.`
+    );
+  }
+  for (const [key, expectedVal] of Object.entries(expectedFields)) {
+    if (expectedVal === undefined) continue;
+    const actualVal = persisted[key];
+    const isEqual =
+      typeof expectedVal === 'object' && expectedVal !== null
+        ? JSON.stringify(actualVal) === JSON.stringify(expectedVal)
+        : actualVal === expectedVal;
+    if (!isEqual) {
+      throw new Error(
+        `Xác minh dữ liệu sau khi lưu thất bại trên ${collectionName}/${docId}: Trường "${key}" trên Cloud Firestore chưa khớp với nội dung vừa chỉnh sửa.`
+      );
+    }
+  }
+  return persisted;
+}
+
+function buildAuditSummary(params: {
+  verb: string;
+  collectionName: string;
+  docId: string;
+  statusLabel: string;
+  originalAuthorUid: string;
+  originalAuthorEmail: string;
+  actor: ActiveActorContext;
+}): string {
+  const authorPart = `Tác giả gốc UID=${params.originalAuthorUid} (${params.originalAuthorEmail})`;
+  const editorPart = `Người thao tác UID=${params.actor.uid} (${params.actor.email})`;
+  return `${params.verb} [${params.collectionName}/${params.docId}] (${params.statusLabel}) | ${authorPart} | ${editorPart} | Trạng thái: Thành công`.slice(
+    0,
+    590
+  );
 }
 
 export async function fetchEditorialWorkspaceBundle(
@@ -1443,14 +1497,42 @@ export async function saveEditorialNewsItem(
         targetCollection: 'newsItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} tin tức (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
+        summary: buildAuditSummary({
+          verb: isUpdate ? 'Cập nhật tin tức' : 'Đăng mới tin tức',
+          collectionName: 'newsItems',
+          docId: id,
+          statusLabel: record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: record.authorUid,
+          originalAuthorEmail: record.authorEmail,
+          actor,
+        }),
         createdAtIso: nowIso,
       }),
     ],
     actor.idToken
   );
 
-  return record;
+  const verifiedRaw = await verifyPersistedEditorialDoc('newsItems', id, actor.idToken, {
+    id: record.id,
+    title: record.title,
+    category: record.category,
+    categoryLabel: record.categoryLabel,
+    summary: record.summary,
+    content: record.content,
+    date: record.date,
+    author: record.author,
+    imageUrl: record.imageUrl,
+    isFeatured: record.isFeatured,
+    status: record.status,
+    authorUid: record.authorUid,
+    authorEmail: record.authorEmail,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    lastLogId: record.lastLogId,
+    ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
+  });
+
+  return parseNewsDoc(verifiedRaw);
 }
 
 export async function deleteEditorialNewsItem(
@@ -1495,6 +1577,7 @@ export async function saveEditorialActivityItem(
     images?: string[];
     videoUrl?: string;
     highlight?: boolean;
+    order?: number;
     status: PublishStatus;
   },
   existing?: FirestoreActivityItem | null,
@@ -1553,6 +1636,11 @@ export async function saveEditorialActivityItem(
     ...(cleanImages.length > 0 ? { images: cleanImages.slice(0, 30) } : {}),
     ...(cleanVideoUrl ? { videoUrl: cleanVideoUrl } : {}),
     highlight: Boolean(input.highlight),
+    ...(typeof input.order === 'number'
+      ? { order: input.order }
+      : isUpdate && typeof existing?.order === 'number'
+      ? { order: existing.order }
+      : {}),
     authorUid: isUpdate ? existing!.authorUid : actor.uid,
     authorEmail: isUpdate ? existing!.authorEmail : actor.email,
     status: input.status,
@@ -1578,14 +1666,43 @@ export async function saveEditorialActivityItem(
         targetCollection: 'activityItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${record.categoryLabel}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
+        summary: buildAuditSummary({
+          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${record.categoryLabel}]`,
+          collectionName: 'activityItems',
+          docId: id,
+          statusLabel: record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: record.authorUid,
+          originalAuthorEmail: record.authorEmail,
+          actor,
+        }),
         createdAtIso: nowIso,
       }),
     ],
     actor.idToken
   );
 
-  return record;
+  const verifiedRaw = await verifyPersistedEditorialDoc('activityItems', id, actor.idToken, {
+    id: record.id,
+    title: record.title,
+    category: record.category,
+    categoryLabel: record.categoryLabel,
+    date: record.date,
+    description: record.description,
+    content: record.content,
+    imageUrl: record.imageUrl,
+    images: record.images,
+    videoUrl: record.videoUrl,
+    highlight: record.highlight,
+    status: record.status,
+    authorUid: record.authorUid,
+    authorEmail: record.authorEmail,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    lastLogId: record.lastLogId,
+    ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
+  });
+
+  return parseActivityDoc(verifiedRaw);
 }
 
 export async function deleteEditorialActivityItem(
@@ -1627,6 +1744,7 @@ export async function saveEditorialGalleryItem(
     imageUrl: string;
     caption: string;
     photos?: GalleryAlbumPhoto[];
+    order?: number;
     status: PublishStatus;
   },
   existing?: FirestoreGalleryRecord | null,
@@ -1687,6 +1805,11 @@ export async function saveEditorialGalleryItem(
   if (cleanPhotos && cleanPhotos.length > 0) {
     fsPayload.photosJson = JSON.stringify(cleanPhotos);
   }
+  if (typeof input.order === 'number') {
+    fsPayload.order = input.order;
+  } else if (isUpdate && typeof existing?.order === 'number') {
+    fsPayload.order = existing.order;
+  }
   if (isUpdate) {
     fsPayload.updatedByUid = actor.uid;
     fsPayload.updatedByEmail = actor.email;
@@ -1708,31 +1831,40 @@ export async function saveEditorialGalleryItem(
         targetCollection: 'galleryItems',
         targetId: id,
         targetTitle: title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${input.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'} (${input.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
+        summary: buildAuditSummary({
+          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${input.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'}`,
+          collectionName: 'galleryItems',
+          docId: id,
+          statusLabel: input.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: String(fsPayload.authorUid),
+          originalAuthorEmail: String(fsPayload.authorEmail),
+          actor,
+        }),
         createdAtIso: nowIso,
       }),
     ],
     actor.idToken
   );
 
-  return {
-    id,
-    itemType: input.itemType,
-    title: title.slice(0, 200),
-    category: (input.category.trim() || 'hoat-dong').slice(0, 60),
-    date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
-    imageUrl: imgCheck.normalizedUrl,
-    caption: (input.caption || '').trim().slice(0, 2000),
-    photos: cleanPhotos,
-    authorUid: isUpdate ? existing!.authorUid : actor.uid,
-    authorEmail: isUpdate ? existing!.authorEmail : actor.email,
-    status: input.status,
-    createdAt: isUpdate ? existing!.createdAt : nowIso,
-    updatedAt: nowIso,
-    lastLogId: logId,
-    updatedByUid: isUpdate ? actor.uid : undefined,
-    updatedByEmail: isUpdate ? actor.email : undefined,
-  };
+  const verifiedRaw = await verifyPersistedEditorialDoc('galleryItems', id, actor.idToken, {
+    id: fsPayload.id,
+    itemType: fsPayload.itemType,
+    title: fsPayload.title,
+    category: fsPayload.category,
+    date: fsPayload.date,
+    imageUrl: fsPayload.imageUrl,
+    caption: fsPayload.caption,
+    photosJson: fsPayload.photosJson,
+    status: fsPayload.status,
+    authorUid: fsPayload.authorUid,
+    authorEmail: fsPayload.authorEmail,
+    createdAt: fsPayload.createdAt,
+    updatedAt: fsPayload.updatedAt,
+    lastLogId: fsPayload.lastLogId,
+    ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
+  });
+
+  return parseGalleryDoc(verifiedRaw);
 }
 
 export async function deleteEditorialGalleryItem(
@@ -1840,14 +1972,43 @@ export async function saveEditorialDocumentItem(
         targetCollection: 'documentItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng trực tiếp'} tài liệu [${record.fileType}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
+        summary: buildAuditSummary({
+          verb: `${isUpdate ? 'Cập nhật' : 'Đăng trực tiếp'} tài liệu [${record.fileType}]`,
+          collectionName: 'documentItems',
+          docId: id,
+          statusLabel: record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: record.authorUid,
+          originalAuthorEmail: record.authorEmail,
+          actor,
+        }),
         createdAtIso: nowIso,
       }),
     ],
     actor.idToken
   );
 
-  return record;
+  const verifiedRaw = await verifyPersistedEditorialDoc('documentItems', id, actor.idToken, {
+    id: record.id,
+    title: record.title,
+    category: record.category,
+    categoryLabel: record.categoryLabel,
+    description: record.description,
+    fileType: record.fileType,
+    fileSize: record.fileSize,
+    downloadUrl: record.downloadUrl,
+    uploadDate: record.uploadDate,
+    uploaderName: record.uploaderName,
+    uploaderEmail: record.uploaderEmail,
+    status: record.status,
+    authorUid: record.authorUid,
+    authorEmail: record.authorEmail,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    lastLogId: record.lastLogId,
+    ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
+  });
+
+  return parseDocumentDoc(verifiedRaw);
 }
 
 export async function deleteEditorialDocumentItem(
@@ -1931,25 +2092,38 @@ export async function saveEditorialSectionContent(
         targetCollection: 'sectionContents',
         targetId: sectionId,
         targetTitle: `Nội dung mục ${sectionId}`,
-        summary: `${isUpdate ? 'Cập nhật' : 'Tạo mới'} nội dung công khai mục [${sectionId}] (${status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
+        summary: buildAuditSummary({
+          verb: `${isUpdate ? 'Cập nhật' : 'Tạo mới'} nội dung công khai mục [${sectionId}]`,
+          collectionName: 'sectionContents',
+          docId: sectionId,
+          statusLabel: status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: String(fsDoc.authorUid),
+          originalAuthorEmail: String(fsDoc.authorEmail),
+          actor,
+        }),
         createdAtIso: nowIso,
       }),
     ],
     actor.idToken
   );
 
-  return {
-    sectionId,
-    payload,
-    authorUid: isUpdate ? existing!.authorUid : actor.uid,
-    authorEmail: isUpdate ? existing!.authorEmail : actor.email,
-    status,
-    createdAt: isUpdate ? existing!.createdAt : nowIso,
-    updatedAt: nowIso,
-    lastLogId: logId,
-    updatedByUid: isUpdate ? actor.uid : undefined,
-    updatedByEmail: isUpdate ? actor.email : undefined,
-  };
+  const verifiedRaw = await verifyPersistedEditorialDoc('sectionContents', sectionId, actor.idToken, {
+    sectionId: fsDoc.sectionId,
+    payload: fsDoc.payload,
+    status: fsDoc.status,
+    authorUid: fsDoc.authorUid,
+    authorEmail: fsDoc.authorEmail,
+    createdAt: fsDoc.createdAt,
+    updatedAt: fsDoc.updatedAt,
+    lastLogId: fsDoc.lastLogId,
+    ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
+  });
+
+  const parsed = parseSectionContentDoc(verifiedRaw);
+  if (!parsed) {
+    throw new Error(`Xác minh sau khi lưu thất bại: Bản ghi sectionContents/${sectionId} không hợp lệ.`);
+  }
+  return parsed;
 }
 
 export async function deleteEditorialSectionContent(
@@ -2001,3 +2175,113 @@ export function downloadRbacBackupJson(data: {
   a.click();
   a.remove();
 }
+
+export interface DuplicateEditorialIdConflict {
+  kind: 'news' | 'activities' | 'gallery' | 'galleryAlbums' | 'documents';
+  collectionName: 'newsItems' | 'activityItems' | 'galleryItems' | 'documentItems';
+  id: string;
+  legacyTitle: string;
+  granularTitle: string;
+  authorEmail: string;
+}
+
+/**
+ * Phát hiện không phá hủy (read-only) các mã ID bị trùng giữa siteData/publicContent (dữ liệu cũ)
+ * và 5 collection phân quyền của giáo viên.
+ * TUYỆT ĐỐI KHÔNG tự động xóa hay di chuyển bản ghi nào — chỉ trả về báo cáo để Quản trị viên nắm rõ.
+ */
+export function detectDuplicateEditorialIds(
+  legacyContent: {
+    news?: { id: string; title: string }[];
+    activities?: { id: string; title: string }[];
+    gallery?: { id: string; title: string }[];
+    galleryAlbums?: { id: string; title: string }[];
+    documents?: { id: string; title: string }[];
+  } | null | undefined,
+  bundle: GranularPublicBundle | null | undefined
+): DuplicateEditorialIdConflict[] {
+  if (!legacyContent || !bundle) return [];
+  const conflicts: DuplicateEditorialIdConflict[] = [];
+
+  const newsMap = new Map(bundle.newsItems.map((item) => [item.id, item]));
+  for (const leg of legacyContent.news || []) {
+    const gran = newsMap.get(leg.id);
+    if (gran) {
+      conflicts.push({
+        kind: 'news',
+        collectionName: 'newsItems',
+        id: leg.id,
+        legacyTitle: leg.title,
+        granularTitle: gran.title,
+        authorEmail: gran.authorEmail || '',
+      });
+    }
+  }
+
+  const actMap = new Map(bundle.activityItems.map((item) => [item.id, item]));
+  for (const leg of legacyContent.activities || []) {
+    const gran = actMap.get(leg.id);
+    if (gran) {
+      conflicts.push({
+        kind: 'activities',
+        collectionName: 'activityItems',
+        id: leg.id,
+        legacyTitle: leg.title,
+        granularTitle: gran.title,
+        authorEmail: gran.authorEmail || '',
+      });
+    }
+  }
+
+  const photoMap = new Map(
+    bundle.galleryItems.filter((g) => g.itemType === 'photo').map((item) => [item.id, item])
+  );
+  for (const leg of legacyContent.gallery || []) {
+    const gran = photoMap.get(leg.id);
+    if (gran) {
+      conflicts.push({
+        kind: 'gallery',
+        collectionName: 'galleryItems',
+        id: leg.id,
+        legacyTitle: leg.title,
+        granularTitle: gran.title,
+        authorEmail: gran.authorEmail || '',
+      });
+    }
+  }
+
+  const albumMap = new Map(
+    bundle.galleryItems.filter((g) => g.itemType === 'album').map((item) => [item.id, item])
+  );
+  for (const leg of legacyContent.galleryAlbums || []) {
+    const gran = albumMap.get(leg.id);
+    if (gran) {
+      conflicts.push({
+        kind: 'galleryAlbums',
+        collectionName: 'galleryItems',
+        id: leg.id,
+        legacyTitle: leg.title,
+        granularTitle: gran.title,
+        authorEmail: gran.authorEmail || '',
+      });
+    }
+  }
+
+  const docMap = new Map(bundle.documentItems.map((item) => [item.id, item]));
+  for (const leg of legacyContent.documents || []) {
+    const gran = docMap.get(leg.id);
+    if (gran) {
+      conflicts.push({
+        kind: 'documents',
+        collectionName: 'documentItems',
+        id: leg.id,
+        legacyTitle: leg.title,
+        granularTitle: gran.title,
+        authorEmail: gran.authorEmail || '',
+      });
+    }
+  }
+
+  return conflicts;
+}
+
