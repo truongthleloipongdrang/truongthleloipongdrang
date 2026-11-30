@@ -22,6 +22,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { NewsItem, EditableCardPayload } from '../types';
+import { matchesVietnameseSearch } from '../searchUtils';
 
 interface NewsSectionProps {
   newsList: NewsItem[];
@@ -107,10 +108,15 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
   ];
 
   const filteredNews = newsList.filter((item) => {
-    const matchesSearch =
-      item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.summary.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.sourceName && item.sourceName.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSearch = matchesVietnameseSearch(searchTerm, [
+      item.title,
+      item.summary,
+      item.content,
+      item.categoryLabel,
+      item.author,
+      item.sourceName,
+      item.date,
+    ]);
 
     if (selectedCategory === 'external') {
       return matchesSearch && Boolean(item.externalUrl || item.isExternalLink);
@@ -239,15 +245,25 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
           )}
 
           {/* Search input */}
-          <div className="relative w-full sm:w-64">
+          <div className="relative w-full sm:w-72">
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Tìm kiếm tin tức, nguồn báo..."
-              className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-900 shadow-xs"
+              placeholder="Tìm tin tức, nội dung, nguồn báo..."
+              className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-900 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                aria-label="Xóa từ khóa tìm tin"
+                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -542,10 +558,24 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       </div>
 
       {filteredNews.length === 0 && (
-        <div className="text-center py-16 bg-white border border-slate-200 rounded-3xl p-8 space-y-2">
-          <p className="text-slate-500 text-sm">
-            Không tìm thấy bản tin nào phù hợp với từ khóa "{searchTerm}".
+        <div className="text-center py-16 bg-white border border-slate-200 rounded-3xl p-8 space-y-3">
+          <p className="text-slate-600 text-sm font-medium">
+            {searchTerm.trim()
+              ? `Không tìm thấy bản tin nào phù hợp với từ khóa "${searchTerm.trim()}".`
+              : 'Chưa có bản tin nào trong chuyên mục này.'}
           </p>
+          {(searchTerm.trim() || selectedCategory !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setSelectedCategory('all');
+              }}
+              className="inline-flex items-center bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-4 py-2 rounded-xl cursor-pointer transition-colors"
+            >
+              Xem tất cả tin tức
+            </button>
+          )}
         </div>
       )}
 

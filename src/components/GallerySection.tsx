@@ -7,9 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Settings2,
+  Search,
 } from 'lucide-react';
 import { GalleryAlbum, GalleryItem, EditableCardPayload } from '../types';
-import { getGalleryCategoryLabel } from '../mediaHelpers';
+import { matchesVietnameseSearch, resolveGalleryCategoryLabel } from '../searchUtils';
 
 interface GallerySectionProps {
   gallery: GalleryItem[];
@@ -17,6 +18,9 @@ interface GallerySectionProps {
   isAdmin: boolean;
   onEditCard: (payload: EditableCardPayload) => void;
   onOpenGalleryManager?: () => void;
+  initialLightboxItemId?: string | null;
+  initialAlbumId?: string | null;
+  onClearInitialGalleryTarget?: () => void;
 }
 
 export const GallerySection: React.FC<GallerySectionProps> = ({
@@ -25,8 +29,12 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
   isAdmin,
   onEditCard,
   onOpenGalleryManager,
+  initialLightboxItemId = null,
+  initialAlbumId = null,
+  onClearInitialGalleryTarget,
 }) => {
   const [filter, setFilter] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState<string>('');
   const [lightboxItem, setLightboxItem] = useState<GalleryItem | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState<{
     album: GalleryAlbum;
@@ -44,20 +52,62 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (initialLightboxItemId) {
+      const targetPhoto = gallery.find((g) => g.id === initialLightboxItemId);
+      if (targetPhoto) {
+        setLightboxItem(targetPhoto);
+        onClearInitialGalleryTarget?.();
+      }
+      return;
+    }
+    if (initialAlbumId) {
+      const targetAlbum = galleryAlbums.find((a) => a.id === initialAlbumId);
+      if (targetAlbum) {
+        setSelectedAlbum({ album: targetAlbum, photoIndex: 0 });
+        onClearInitialGalleryTarget?.();
+      }
+    }
+  }, [initialLightboxItemId, initialAlbumId, gallery, galleryAlbums, onClearInitialGalleryTarget]);
+
   const categories = [
     { id: 'all', label: 'Tất Cả Hình Ảnh' },
     { id: 'hoat-dong', label: 'Hoạt Động Học Đường' },
     { id: 'co-so-vat-chat', label: 'Cơ Sở Vật Chất' },
     { id: 'su-kien', label: 'Sự Kiện & Lễ Hội' },
+    { id: 'van-nghe', label: 'Văn Nghệ' },
+    { id: 'the-thao', label: 'Thể Thao' },
+    { id: 'stem-trai-nghiem', label: 'STEM & Trải Nghiệm' },
+    { id: 'doi-tntp', label: 'Phong Trào Đội' },
   ];
 
-  const filtered =
-    filter === 'all' ? gallery : gallery.filter((g) => g.category === filter);
+  const filtered = gallery.filter((g) => {
+    const matchesCat = filter === 'all' || g.category === filter;
+    const matchesQuery = matchesVietnameseSearch(searchTerm, [
+      g.title,
+      g.caption,
+      g.category,
+      resolveGalleryCategoryLabel(g.category),
+      g.date,
+    ]);
+    return matchesCat && matchesQuery;
+  });
 
-  const filteredAlbums =
-    filter === 'all'
-      ? galleryAlbums
-      : galleryAlbums.filter((a) => a.category === filter);
+  const filteredAlbums = galleryAlbums.filter((a) => {
+    const matchesCat = filter === 'all' || a.category === filter;
+    const photoTexts = Array.isArray(a.photos)
+      ? a.photos.flatMap((p) => [p.title, p.caption])
+      : [];
+    const matchesQuery = matchesVietnameseSearch(searchTerm, [
+      a.title,
+      a.description,
+      a.category,
+      resolveGalleryCategoryLabel(a.category),
+      a.date,
+      ...photoTexts,
+    ]);
+    return matchesCat && matchesQuery;
+  });
 
   const currentLightboxIndex = lightboxItem
     ? filtered.findIndex((item) => item.id === lightboxItem.id)
@@ -93,21 +143,45 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
         )}
       </div>
 
-      {/* 2. Filter Pills */}
-      <div className="flex items-center justify-center space-x-2 overflow-x-auto pb-1 text-xs font-bold">
-        {categories.map((c) => (
-          <button
-            key={c.id}
-            onClick={() => setFilter(c.id)}
-            className={`px-4 py-2 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
-              filter === c.id
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
+      {/* 2. Search & Filter Pills */}
+      <div className="space-y-4">
+        <div className="max-w-md mx-auto relative">
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Tìm hình ảnh, album văn nghệ, sự kiện..."
+            className="w-full bg-white border border-slate-300 focus:border-emerald-600 rounded-full pl-10 pr-9 py-2.5 text-xs text-slate-900 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+          />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              aria-label="Xóa từ khóa tìm ảnh"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center justify-start md:justify-center space-x-2 overflow-x-auto pb-1 text-xs font-bold">
+          {categories.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setFilter(c.id)}
+              className={`px-4 py-2 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                filter === c.id
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* 2B. Photo Albums Section (only shown when albums exist) */}
@@ -148,7 +222,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                 <div className="p-4 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
                     <span className="font-semibold text-emerald-800">
-                      {getGalleryCategoryLabel(album.category)}
+                      {resolveGalleryCategoryLabel(album.category)}
                     </span>
                     <span>{album.date}</span>
                   </div>
@@ -177,8 +251,24 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
         )}
 
         {filtered.length === 0 && filteredAlbums.length === 0 ? (
-          <div className="text-center py-12 bg-white border border-slate-200 rounded-3xl text-slate-500 text-sm">
-            Chưa có hình ảnh nào trong danh mục này.
+          <div className="text-center py-12 bg-white border border-slate-200 rounded-3xl text-slate-600 text-sm space-y-3 px-6">
+            <p className="font-medium">
+              {searchTerm.trim()
+                ? `Không tìm thấy hình ảnh hoặc album nào phù hợp với từ khóa "${searchTerm.trim()}".`
+                : 'Chưa có hình ảnh nào trong danh mục này.'}
+            </p>
+            {(searchTerm.trim() || filter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setFilter('all');
+                }}
+                className="inline-flex items-center bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-4 py-2 rounded-xl cursor-pointer transition-colors"
+              >
+                Xem tất cả hình ảnh
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -227,7 +317,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                 <div className="p-4 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
                     <span className="font-semibold text-emerald-800">
-                      {getGalleryCategoryLabel(item.category)}
+                      {resolveGalleryCategoryLabel(item.category)}
                     </span>
                     <span>{item.date}</span>
                   </div>
@@ -374,7 +464,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-[11px] font-bold text-emerald-700 uppercase">
-                          {getGalleryCategoryLabel(selectedAlbum.album.category)} •{' '}
+                          {resolveGalleryCategoryLabel(selectedAlbum.album.category)} •{' '}
                           {selectedAlbum.album.date}
                         </span>
                         <h3 className="text-lg font-black text-slate-900">

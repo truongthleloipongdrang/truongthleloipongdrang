@@ -56,7 +56,9 @@ import { StudentLookupSection } from './components/StudentLookupSection';
 import { DocumentsSection } from './components/DocumentsSection';
 import { GallerySection } from './components/GallerySection';
 import { ContactSection } from './components/ContactSection';
+import { SearchResultsSection } from './components/SearchResultsSection';
 import { Footer } from './components/Footer';
+import { cleanSearchQuery, SiteSearchResultItem } from './searchUtils';
 
 // Modals
 import { EditCardModal } from './components/EditCardModal';
@@ -219,6 +221,14 @@ export default function App() {
     return { ...initial, students: [] };
   });
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+  const [pendingActivityId, setPendingActivityId] = useState<string | null>(null);
+  const [pendingGalleryPhotoId, setPendingGalleryPhotoId] = useState<string | null>(null);
+  const [pendingGalleryAlbumId, setPendingGalleryAlbumId] = useState<string | null>(null);
+  const [pendingDocumentFocus, setPendingDocumentFocus] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   // Trạng thái dữ liệu học sinh riêng tư (chỉ nạp từ Firebase khi đã xác thực quyền quản trị)
   const [privateStudents, setPrivateStudents] = useState<StudentRecord[]>([]);
@@ -724,7 +734,8 @@ export default function App() {
   // Sync route from URL hash if user refreshes or follows deep links
   useEffect(() => {
     const parseHash = () => {
-      const hash = window.location.hash.replace('#', '');
+      const rawHash = window.location.hash.replace('#', '');
+      const [hashPath, queryString] = rawHash.split('?');
       const validSections: Record<string, NavSection> = {
         'trang-chu': 'home',
         'gioi-thieu': 'about',
@@ -737,9 +748,17 @@ export default function App() {
         'tai-lieu': 'documents',
         'thu-vien-anh': 'gallery',
         'lien-he': 'contact',
+        'tim-kiem': 'search',
       };
-      if (hash && validSections[hash]) {
-        setCurrentSection(validSections[hash]);
+      if (hashPath && validSections[hashPath]) {
+        setCurrentSection(validSections[hashPath]);
+        if (hashPath === 'tim-kiem' && queryString) {
+          const params = new URLSearchParams(queryString);
+          const q = params.get('q');
+          if (q !== null) {
+            setGlobalSearchQuery(cleanSearchQuery(q));
+          }
+        }
       }
     };
     parseHash();
@@ -761,6 +780,7 @@ export default function App() {
       documents: 'tai-lieu',
       gallery: 'thu-vien-anh',
       contact: 'lien-he',
+      search: 'tim-kiem',
     };
     if (hashMap[section]) {
       window.location.hash = hashMap[section];
@@ -768,6 +788,54 @@ export default function App() {
       window.history.pushState(null, '', window.location.pathname);
     }
   };
+
+  const handleGlobalSearch = useCallback((rawQuery: string) => {
+    const cleaned = cleanSearchQuery(rawQuery);
+    setGlobalSearchQuery(cleaned);
+    setCurrentSection('search');
+    const nextHash = cleaned
+      ? `tim-kiem?q=${encodeURIComponent(cleaned)}`
+      : 'tim-kiem';
+    window.location.hash = nextHash;
+  }, []);
+
+  const handleOpenSearchResult = useCallback((result: SiteSearchResultItem) => {
+    if (result.type === 'news' && result.newsItem) {
+      setSelectedNews(result.newsItem);
+      handleNavigate('news');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (result.type === 'activities' && result.activityItem) {
+      setPendingActivityId(result.activityItem.id);
+      handleNavigate('activities');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (result.type === 'gallery') {
+      if (result.subType === 'album' && result.galleryAlbum) {
+        setPendingGalleryPhotoId(null);
+        setPendingGalleryAlbumId(result.galleryAlbum.id);
+      } else if (result.galleryItem) {
+        setPendingGalleryAlbumId(null);
+        setPendingGalleryPhotoId(result.galleryItem.id);
+      }
+      handleNavigate('gallery');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (result.type === 'documents' && result.documentItem) {
+      setPendingDocumentFocus({
+        id: result.documentItem.id,
+        title: result.documentItem.title,
+      });
+      handleNavigate('documents');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   // Open the card editor for ANY card
   const handleOpenEditCard = (payload: EditableCardPayload) => {
@@ -1816,6 +1884,8 @@ export default function App() {
           setTeacherInitialSection(undefined);
           setIsTeacherWorkspaceOpen(true);
         }}
+        globalSearchQuery={globalSearchQuery}
+        onGlobalSearch={handleGlobalSearch}
       />
 
       {/* Hero Banner (Always on Home) */}
@@ -1884,6 +1954,8 @@ export default function App() {
               setAdminInitialTab('activities');
               setIsAdminModalOpen(true);
             }}
+            initialSelectedActivityId={pendingActivityId}
+            onClearInitialActivity={() => setPendingActivityId(null)}
           />
         )}
 
@@ -1954,6 +2026,9 @@ export default function App() {
                 setIsAdminModalOpen(true);
               }
             }}
+            initialSearchQuery={pendingDocumentFocus?.title || ''}
+            highlightedDocId={pendingDocumentFocus?.id || null}
+            onClearDocumentFocus={() => setPendingDocumentFocus(null)}
           />
         )}
 
@@ -1967,6 +2042,12 @@ export default function App() {
               setAdminInitialTab('gallery');
               setIsAdminModalOpen(true);
             }}
+            initialLightboxItemId={pendingGalleryPhotoId}
+            initialAlbumId={pendingGalleryAlbumId}
+            onClearInitialGalleryTarget={() => {
+              setPendingGalleryPhotoId(null);
+              setPendingGalleryAlbumId(null);
+            }}
           />
         )}
 
@@ -1975,6 +2056,26 @@ export default function App() {
             schoolInfo={effectivePublicContent.schoolInfo}
             isAdmin={isAdmin}
             onEditCard={handleOpenEditCard}
+          />
+        )}
+
+        {currentSection === 'search' && (
+          <SearchResultsSection
+            content={effectivePublicContent}
+            query={globalSearchQuery}
+            onQueryChange={(nextQ) => {
+              setGlobalSearchQuery(nextQ);
+              const cleaned = cleanSearchQuery(nextQ);
+              const nextHash = cleaned
+                ? `#tim-kiem?q=${encodeURIComponent(cleaned)}`
+                : '#tim-kiem';
+              window.history.replaceState(null, '', nextHash);
+            }}
+            onOpenResult={handleOpenSearchResult}
+            onBackHome={() => {
+              handleNavigate('home');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         )}
       </main>

@@ -8,7 +8,8 @@ export type NavSection =
   | 'student-lookup'
   | 'documents'
   | 'gallery'
-  | 'contact';
+  | 'contact'
+  | 'search';
 
 export interface SchoolInfo {
   name: string;

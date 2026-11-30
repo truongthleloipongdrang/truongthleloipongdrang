@@ -44,6 +44,10 @@ const SECTION_SEO_TITLES: Record<NavSection, { title: string; desc: string }> = 
     title: 'Liên Hệ & Địa Chỉ | Trường Tiểu học Lê Lợi Pơng Drang',
     desc: 'Địa chỉ Trường Tiểu học Lê Lợi: Thôn Ea Tút, xã Pơng Drang, tỉnh Đắk Lắk. Số điện thoại: 02623600344. Email: truongthleloipongdrang@gmail.com.',
   },
+  search: {
+    title: 'Tìm Kiếm Thông Tin | Trường Tiểu học Lê Lợi Pơng Drang',
+    desc: 'Tìm kiếm nhanh tin tức, thông báo, hoạt động giáo dục, thư viện ảnh và kho tài liệu công khai của Trường Tiểu học Lê Lợi, xã Pơng Drang, tỉnh Đắk Lắk.',
+  },
 };
 
 function setMetaContent(selector: string, content: string) {
