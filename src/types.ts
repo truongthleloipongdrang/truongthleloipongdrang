@@ -311,6 +311,7 @@ export type AdminTabKey =
   | 'gallery'
   | 'students'
   | 'documents'
+  | 'editorial_posts'
   | 'accounts_permissions'
   | 'editorial_logs'
   | 'members'

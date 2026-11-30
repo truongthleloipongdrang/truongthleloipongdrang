@@ -18,9 +18,18 @@ import {
   fetchMemberProfilesForAdmin,
 } from '../onlineStore';
 import { toSafeStudentResultDocId, validateDocumentUrl } from '../urlValidation';
-import { UserRoleRecord, isSuperAdminRecord } from '../rbacTypes';
+import {
+  GranularPublicBundle,
+  UserRoleRecord,
+  isAdminOrSuperAdminRecord,
+  isSuperAdminRecord,
+} from '../rbacTypes';
 import { AdminAccountsPermissionsManager } from './AdminAccountsPermissionsManager';
 import { AdminEditorialLogsPanel } from './AdminEditorialLogsPanel';
+import {
+  AdminEditorialContentManager,
+  EditorialSectionFilter,
+} from './AdminEditorialContentManager';
 import React, { useState, useEffect } from 'react';
 import {
   X,
@@ -136,6 +145,9 @@ interface AdminModalProps {
   memberLogList: MemberUser[];
   initialTab?: AdminTabKey;
   currentRoleRecord?: UserRoleRecord | null;
+  granularBundle?: GranularPublicBundle | null;
+  onGranularContentMutated?: () => Promise<void>;
+  onOpenTeacherWorkspace?: () => void;
 }
 
 export const AdminModal: React.FC<AdminModalProps> = ({
@@ -157,6 +169,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   memberLogList,
   initialTab,
   currentRoleRecord = null,
+  granularBundle = null,
+  onGranularContentMutated,
+  onOpenTeacherWorkspace,
 }) => {
   // Environment-based login authorization
   const canUsePreviewAuth = isTrustedPreviewEnvironment();
@@ -200,6 +215,24 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   // Active dashboard tab
   const [activeTab, setActiveTab] = useState<AdminTabKey>(initialTab || 'school');
+  const [editorialSectionFilter, setEditorialSectionFilter] = useState<EditorialSectionFilter>('all');
+
+  const openEditorialPostsTab = (filter: EditorialSectionFilter = 'all') => {
+    setEditorialSectionFilter(filter);
+    setActiveTab('editorial_posts');
+  };
+
+  const granularNewsCount = granularBundle?.newsItems.length || 0;
+  const granularActivitiesCount = granularBundle?.activityItems.length || 0;
+  const granularGalleryCount = granularBundle?.galleryItems.length || 0;
+  const granularDocumentsCount = granularBundle?.documentItems.length || 0;
+  const granularSectionsCount = granularBundle?.sectionContents.length || 0;
+  const granularTotalCount =
+    granularNewsCount +
+    granularActivitiesCount +
+    granularGalleryCount +
+    granularDocumentsCount +
+    granularSectionsCount;
 
   // Admissions registrations state
   const [admissionsList, setAdmissionsList] = useState<AdmissionRegistration[]>(() =>
@@ -1154,6 +1187,32 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               )
             )}
 
+            {!isAdmin && isAdminOrSuperAdminRecord(currentRoleRecord) && onOpenTeacherWorkspace && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-950 space-y-2">
+                <div className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    Bạn đang đăng nhập Google với quyền{' '}
+                    {currentRoleRecord?.role === 'super_admin' ? 'SUPER ADMIN' : 'QUẢN TRỊ VIÊN'} (
+                    {currentRoleRecord?.email})
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-800 leading-relaxed">
+                  Bạn có thể chỉnh sửa trực tiếp tất cả bài viết, hoạt động, thư viện ảnh và tài liệu của giáo viên ngay lập tức mà không cần đăng nhập lại tài khoản giáo viên.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenTeacherWorkspace();
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  Mở Trình Chỉnh Sửa Toàn Bộ Bài Đăng Giáo Viên
+                </button>
+              </div>
+            )}
+
             {loginError && (
               <div className="bg-red-50 border border-red-200 text-red-700 text-xs p-3 rounded-lg font-medium leading-relaxed">
                 {loginError}
@@ -1420,6 +1479,16 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 }`}
               >
                 🖼️ Quản Lý Thư Viện Ảnh ({draft.gallery.length + (draft.galleryAlbums || []).length})
+              </button>
+              <button
+                onClick={() => openEditorialPostsTab('all')}
+                className={`text-left px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                  activeTab === 'editorial_posts'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100'
+                }`}
+              >
+                📝 Bài Đăng Giáo Viên ({granularTotalCount})
               </button>
               <button
                 onClick={() => setActiveTab('students')}
@@ -1879,6 +1948,22 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     </button>
                   </div>
 
+                  {granularNewsCount > 0 && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950">
+                      <div>
+                        <strong>Có {granularNewsCount} tin tức do giáo viên đăng trên Cloud Firestore</strong>{' '}
+                        (collection <code className="bg-emerald-100 px-1 rounded">newsItems</code>). Để chỉnh sửa trực tiếp bản ghi gốc không tạo trùng lặp, hãy mở mục quản trị bài đăng giáo viên.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openEditorialPostsTab('news')}
+                        className="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                      >
+                        Sửa {granularNewsCount} Tin Giáo Viên →
+                      </button>
+                    </div>
+                  )}
+
                   <div className="space-y-3">
                     {draft.news.map((item, idx) => (
                       <div
@@ -2036,62 +2121,111 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
               {/* TAB 3B: QUẢN LÝ HOẠT ĐỘNG */}
               {activeTab === 'activities' && (
-                <AdminActivitiesManager
-                  isAdmin={isAdmin}
-                  activities={draft.activities}
-                  savingOnline={savingOnline}
-                  isFirebaseOnline={!isPreviewSession && isOnlineAuthenticated()}
-                  hasUnsavedChanges={
-                    JSON.stringify(draft.activities) !== JSON.stringify(content.activities)
-                  }
-                  onChangeActivities={(nextActivities) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      activities: nextActivities,
-                      contentManaged: true,
-                    }))
-                  }
-                  onSaveToFirebase={() => {
-                    void handleSaveDraft();
-                  }}
-                  onBackupCurrentContent={() => {
-                    void downloadPublicBackup();
-                  }}
-                />
+                <div className="space-y-4">
+                  {granularActivitiesCount > 0 && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950">
+                      <div>
+                        <strong>Có {granularActivitiesCount} hoạt động do giáo viên đăng trên Cloud Firestore</strong>{' '}
+                        (collection <code className="bg-emerald-100 px-1 rounded">activityItems</code>). Chỉnh sửa trực tiếp tại mục Bài Đăng Giáo Viên để cập nhật đúng bản ghi gốc.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openEditorialPostsTab('activities')}
+                        className="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                      >
+                        Sửa {granularActivitiesCount} Hoạt Động Giáo Viên →
+                      </button>
+                    </div>
+                  )}
+                  <AdminActivitiesManager
+                    isAdmin={isAdmin}
+                    activities={draft.activities}
+                    savingOnline={savingOnline}
+                    isFirebaseOnline={!isPreviewSession && isOnlineAuthenticated()}
+                    hasUnsavedChanges={
+                      JSON.stringify(draft.activities) !== JSON.stringify(content.activities)
+                    }
+                    onChangeActivities={(nextActivities) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        activities: nextActivities,
+                        contentManaged: true,
+                      }))
+                    }
+                    onSaveToFirebase={() => {
+                      void handleSaveDraft();
+                    }}
+                    onBackupCurrentContent={() => {
+                      void downloadPublicBackup();
+                    }}
+                  />
+                </div>
               )}
 
               {/* TAB 3C: QUẢN LÝ THƯ VIỆN ẢNH */}
               {activeTab === 'gallery' && (
-                <AdminGalleryManager
+                <div className="space-y-4">
+                  {granularGalleryCount > 0 && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950">
+                      <div>
+                        <strong>Có {granularGalleryCount} ảnh/album do giáo viên đăng trên Cloud Firestore</strong>{' '}
+                        (collection <code className="bg-emerald-100 px-1 rounded">galleryItems</code>). Chỉnh sửa trực tiếp tại mục Bài Đăng Giáo Viên để cập nhật đúng bản ghi gốc.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openEditorialPostsTab('gallery')}
+                        className="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                      >
+                        Sửa {granularGalleryCount} Ảnh/Album Giáo Viên →
+                      </button>
+                    </div>
+                  )}
+                  <AdminGalleryManager
+                    isAdmin={isAdmin}
+                    gallery={draft.gallery}
+                    albums={draft.galleryAlbums || []}
+                    savingOnline={savingOnline}
+                    isFirebaseOnline={!isPreviewSession && isOnlineAuthenticated()}
+                    hasUnsavedChanges={
+                      JSON.stringify(draft.gallery) !== JSON.stringify(content.gallery) ||
+                      JSON.stringify(draft.galleryAlbums || []) !==
+                        JSON.stringify(content.galleryAlbums || [])
+                    }
+                    onChangeGallery={(nextGallery) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        gallery: nextGallery,
+                        contentManaged: true,
+                      }))
+                    }
+                    onChangeAlbums={(nextAlbums) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        galleryAlbums: nextAlbums,
+                        contentManaged: true,
+                      }))
+                    }
+                    onSaveToFirebase={() => {
+                      void handleSaveDraft();
+                    }}
+                    onBackupCurrentContent={() => {
+                      void downloadPublicBackup();
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* TAB 3D: QUẢN LÝ BÀI ĐĂNG GIÁO VIÊN (5 FIRESTORE COLLECTIONS) */}
+              {activeTab === 'editorial_posts' && (
+                <AdminEditorialContentManager
                   isAdmin={isAdmin}
-                  gallery={draft.gallery}
-                  albums={draft.galleryAlbums || []}
-                  savingOnline={savingOnline}
-                  isFirebaseOnline={!isPreviewSession && isOnlineAuthenticated()}
-                  hasUnsavedChanges={
-                    JSON.stringify(draft.gallery) !== JSON.stringify(content.gallery) ||
-                    JSON.stringify(draft.galleryAlbums || []) !==
-                      JSON.stringify(content.galleryAlbums || [])
-                  }
-                  onChangeGallery={(nextGallery) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      gallery: nextGallery,
-                      contentManaged: true,
-                    }))
-                  }
-                  onChangeAlbums={(nextAlbums) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      galleryAlbums: nextAlbums,
-                      contentManaged: true,
-                    }))
-                  }
-                  onSaveToFirebase={() => {
-                    void handleSaveDraft();
-                  }}
-                  onBackupCurrentContent={() => {
-                    void downloadPublicBackup();
+                  isPreviewMode={isPreviewSession}
+                  currentRoleRecord={currentRoleRecord}
+                  initialSectionFilter={editorialSectionFilter}
+                  onGranularContentMutated={async () => {
+                    if (onGranularContentMutated) {
+                      await onGranularContentMutated();
+                    }
                   }}
                 />
               )}
@@ -2806,8 +2940,19 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </div>
 
                   {/* Cơ chế đăng trực tiếp — đã loại bỏ hoàn toàn hàng chờ kiểm duyệt */}
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900">
-                    <strong>Đăng tài liệu trực tiếp theo phân quyền:</strong> Giáo viên được SUPER ADMIN cấp quyền mục <strong>Kho tài liệu</strong> có thể đăng, sửa hoặc xóa tài liệu trực tiếp (không cần hàng chờ duyệt). Toàn bộ thao tác được ghi tự động trong mục <strong>Nhật Ký Biên Tập</strong>.
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <strong>Đăng tài liệu trực tiếp theo phân quyền:</strong> Giáo viên được SUPER ADMIN cấp quyền mục <strong>Kho tài liệu</strong> có thể đăng, sửa hoặc xóa tài liệu trực tiếp (không cần hàng chờ duyệt). Toàn bộ thao tác được ghi tự động trong mục <strong>Nhật Ký Biên Tập</strong>.
+                    </div>
+                    {granularDocumentsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openEditorialPostsTab('documents')}
+                        className="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                      >
+                        Sửa {granularDocumentsCount} Tài Liệu Giáo Viên →
+                      </button>
+                    )}
                   </div>
 
                   <div className="space-y-3.5">

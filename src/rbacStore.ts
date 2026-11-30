@@ -35,6 +35,11 @@ interface ActiveActorContext {
   source: 'firebase_sdk' | 'online_rest';
 }
 
+export interface ActorResolutionOptions {
+  preferAdminRestSession?: boolean;
+  expectedUid?: string;
+}
+
 const OFFICIAL_BOOTSTRAP_SUPER_ADMIN_EMAIL = 'truongthleloipongdrang@gmail.com';
 
 function firestoreBaseUrl(projectId: string): string {
@@ -218,17 +223,26 @@ async function readCurrentFirebaseSdkUserToken(forceRefresh = false): Promise<{
 }
 
 /**
- * Lấy ngữ cảnh xác thực Firebase hiện hành:
- * - Ưu tiên phiên Firebase Auth SDK (Google Sign-In / Email-Password SDK) nếu có.
- * - Hoặc phiên quản trị Email/Password từ onlineStore.ts.
- * Cho phép cả Admin đăng nhập Email/Password lẫn Super Admin / Giáo viên đăng nhập Google dùng chung 1 lớp RBAC chuẩn Firestore.
+ * Lấy ngữ cảnh xác thực Firebase hiện hành với cơ chế chọn đúng token tài khoản đang thao tác:
+ * - Khi truyền expectedUid: ưu tiên tuyệt đối phiên khớp đúng UID (không bao giờ dùng nhầm token thành viên/phụ huynh khác).
+ * - Khi preferAdminRestSession = true (Quản trị viên đăng nhập Email/Mật khẩu): ưu tiên phiên onlineStore.ts, chỉ fallback sang Firebase SDK nếu không có phiên REST.
+ * - Khi preferAdminRestSession = false (Giáo viên / Quản trị đăng nhập Google): ưu tiên phiên Firebase Auth SDK.
  */
 export async function resolveActiveActorContext(
-  preferAdminRestSession = false
+  optionsOrPreferAdmin: boolean | ActorResolutionOptions = false
 ): Promise<ActiveActorContext | null> {
   if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) {
     return null;
   }
+
+  const preferAdminRestSession =
+    typeof optionsOrPreferAdmin === 'boolean'
+      ? optionsOrPreferAdmin
+      : Boolean(optionsOrPreferAdmin?.preferAdminRestSession);
+  const expectedUid =
+    typeof optionsOrPreferAdmin === 'object' && optionsOrPreferAdmin?.expectedUid
+      ? optionsOrPreferAdmin.expectedUid.trim()
+      : '';
 
   const readOnlineRest = async (): Promise<ActiveActorContext | null> => {
     const onlineSess = getOnlineSession();
@@ -258,6 +272,22 @@ export async function resolveActiveActorContext(
       source: 'firebase_sdk',
     };
   };
+
+  if (expectedUid) {
+    if (preferAdminRestSession) {
+      const rest = await readOnlineRest();
+      if (rest && rest.uid === expectedUid) return rest;
+      const sdk = await readFirebaseSdk();
+      if (sdk && sdk.uid === expectedUid) return sdk;
+      return rest || null;
+    } else {
+      const sdk = await readFirebaseSdk();
+      if (sdk && sdk.uid === expectedUid) return sdk;
+      const rest = await readOnlineRest();
+      if (rest && rest.uid === expectedUid) return rest;
+      return sdk || null;
+    }
+  }
 
   if (preferAdminRestSession) {
     return (await readOnlineRest()) || (await readFirebaseSdk());
@@ -569,13 +599,13 @@ export async function fetchCurrentUserRoleRecord(
     };
   }
 
-  if (claimRole && ['admin', 'editor', 'viewer'].includes(claimRole)) {
+  if ((claimRole && ['admin', 'editor', 'viewer'].includes(claimRole)) || claims?.admin === true) {
     return {
       uid: actor.uid,
       email: actor.email,
       displayName: actor.displayName,
       photoURL: actor.photoURL || undefined,
-      role: claimRole,
+      role: (claimRole && ['admin', 'editor', 'viewer'].includes(claimRole) ? claimRole : 'admin'),
       enabled: true,
       permissions: {},
       updatedAt: new Date().toISOString(),
@@ -1284,7 +1314,8 @@ async function fetchPublishedAndOwnDrafts(
 }
 
 export async function fetchEditorialWorkspaceBundle(
-  isAdminActor: boolean
+  isAdminActor: boolean,
+  actorOptions?: ActorResolutionOptions
 ): Promise<GranularPublicBundle> {
   if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) {
     return {
@@ -1295,7 +1326,10 @@ export async function fetchEditorialWorkspaceBundle(
       sectionContents: [],
     };
   }
-  const actor = await resolveActiveActorContext(isAdminActor);
+  const resolvedOptions: ActorResolutionOptions = actorOptions ?? {
+    preferAdminRestSession: isAdminActor,
+  };
+  const actor = await resolveActiveActorContext(resolvedOptions);
   if (!actor) {
     throw new Error('Vui lòng đăng nhập tài khoản Google hoặc Quản trị trước khi tải không gian biên tập.');
   }
@@ -1340,9 +1374,10 @@ export async function saveEditorialNewsItem(
     sourceName?: string;
     status: PublishStatus;
   },
-  existing?: FirestoreNewsItem | null
+  existing?: FirestoreNewsItem | null,
+  actorOptions?: ActorResolutionOptions
 ): Promise<FirestoreNewsItem> {
-  const actor = await resolveActiveActorContext(false);
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi lưu bài viết.');
 
   const title = input.title.trim();
@@ -1376,8 +1411,8 @@ export async function saveEditorialNewsItem(
     categoryLabel: input.categoryLabel.trim().slice(0, 80) || 'Tin Tức',
     summary: (input.summary.trim() || content.slice(0, 180)).slice(0, 1000),
     content: content.slice(0, 30000),
-    date: (input.date.trim() || new Date().toLocaleDateString('vi-VN')).slice(0, 40),
-    author: (input.author.trim() || actor.displayName || actor.email).slice(0, 120),
+    date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
+    author: (input.author.trim() || (isUpdate ? existing!.author : actor.displayName || actor.email)).slice(0, 120),
     imageUrl: imgCheck.normalizedUrl,
     isFeatured: Boolean(input.isFeatured),
     isExternalLink: Boolean(input.isExternalLink || input.externalUrl?.trim()),
@@ -1408,7 +1443,7 @@ export async function saveEditorialNewsItem(
         targetCollection: 'newsItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} tin tức (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})`,
+        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} tin tức (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1418,8 +1453,11 @@ export async function saveEditorialNewsItem(
   return record;
 }
 
-export async function deleteEditorialNewsItem(item: FirestoreNewsItem): Promise<void> {
-  const actor = await resolveActiveActorContext(false);
+export async function deleteEditorialNewsItem(
+  item: FirestoreNewsItem,
+  actorOptions?: ActorResolutionOptions
+): Promise<void> {
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
@@ -1436,7 +1474,7 @@ export async function deleteEditorialNewsItem(item: FirestoreNewsItem): Promise<
         targetCollection: 'newsItems',
         targetId: item.id,
         targetTitle: item.title,
-        summary: 'Đã xóa bài viết tin tức khỏi hệ thống',
+        summary: `Đã xóa bài viết tin tức khỏi hệ thống${item.authorEmail && item.authorEmail !== actor.email ? ` [Tác giả gốc: ${item.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1459,9 +1497,10 @@ export async function saveEditorialActivityItem(
     highlight?: boolean;
     status: PublishStatus;
   },
-  existing?: FirestoreActivityItem | null
+  existing?: FirestoreActivityItem | null,
+  actorOptions?: ActorResolutionOptions
 ): Promise<FirestoreActivityItem> {
-  const actor = await resolveActiveActorContext(false);
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi lưu hoạt động.');
 
   const title = input.title.trim();
@@ -1507,7 +1546,7 @@ export async function saveEditorialActivityItem(
     title: title.slice(0, 240),
     category: input.category,
     categoryLabel: input.categoryLabel.trim().slice(0, 80),
-    date: (input.date.trim() || new Date().toLocaleDateString('vi-VN')).slice(0, 40),
+    date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     description: description.slice(0, 2000),
     ...(input.content?.trim() ? { content: input.content.trim().slice(0, 30000) } : {}),
     imageUrl: coverCheck.normalizedUrl,
@@ -1539,7 +1578,7 @@ export async function saveEditorialActivityItem(
         targetCollection: 'activityItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${record.categoryLabel}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})`,
+        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${record.categoryLabel}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1549,8 +1588,11 @@ export async function saveEditorialActivityItem(
   return record;
 }
 
-export async function deleteEditorialActivityItem(item: FirestoreActivityItem): Promise<void> {
-  const actor = await resolveActiveActorContext(false);
+export async function deleteEditorialActivityItem(
+  item: FirestoreActivityItem,
+  actorOptions?: ActorResolutionOptions
+): Promise<void> {
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
@@ -1567,7 +1609,7 @@ export async function deleteEditorialActivityItem(item: FirestoreActivityItem): 
         targetCollection: 'activityItems',
         targetId: item.id,
         targetTitle: item.title,
-        summary: `Đã xóa hoạt động [${item.categoryLabel}]`,
+        summary: `Đã xóa hoạt động [${item.categoryLabel}]${item.authorEmail && item.authorEmail !== actor.email ? ` [Tác giả gốc: ${item.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1587,9 +1629,10 @@ export async function saveEditorialGalleryItem(
     photos?: GalleryAlbumPhoto[];
     status: PublishStatus;
   },
-  existing?: FirestoreGalleryRecord | null
+  existing?: FirestoreGalleryRecord | null,
+  actorOptions?: ActorResolutionOptions
 ): Promise<FirestoreGalleryRecord> {
-  const actor = await resolveActiveActorContext(false);
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi lưu thư viện ảnh.');
 
   const title = input.title.trim();
@@ -1631,7 +1674,7 @@ export async function saveEditorialGalleryItem(
     itemType: input.itemType,
     title: title.slice(0, 200),
     category: (input.category.trim() || 'hoat-dong').slice(0, 60),
-    date: (input.date.trim() || new Date().toLocaleDateString('vi-VN')).slice(0, 40),
+    date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     imageUrl: imgCheck.normalizedUrl,
     caption: (input.caption || '').trim().slice(0, 2000),
     authorUid: isUpdate ? existing!.authorUid : actor.uid,
@@ -1665,7 +1708,7 @@ export async function saveEditorialGalleryItem(
         targetCollection: 'galleryItems',
         targetId: id,
         targetTitle: title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${input.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'} (${input.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})`,
+        summary: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${input.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'} (${input.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1677,7 +1720,7 @@ export async function saveEditorialGalleryItem(
     itemType: input.itemType,
     title: title.slice(0, 200),
     category: (input.category.trim() || 'hoat-dong').slice(0, 60),
-    date: (input.date.trim() || new Date().toLocaleDateString('vi-VN')).slice(0, 40),
+    date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     imageUrl: imgCheck.normalizedUrl,
     caption: (input.caption || '').trim().slice(0, 2000),
     photos: cleanPhotos,
@@ -1692,8 +1735,11 @@ export async function saveEditorialGalleryItem(
   };
 }
 
-export async function deleteEditorialGalleryItem(item: FirestoreGalleryRecord): Promise<void> {
-  const actor = await resolveActiveActorContext(false);
+export async function deleteEditorialGalleryItem(
+  item: FirestoreGalleryRecord,
+  actorOptions?: ActorResolutionOptions
+): Promise<void> {
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
@@ -1710,7 +1756,7 @@ export async function deleteEditorialGalleryItem(item: FirestoreGalleryRecord): 
         targetCollection: 'galleryItems',
         targetId: item.id,
         targetTitle: item.title,
-        summary: `Đã xóa ${item.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'}`,
+        summary: `Đã xóa ${item.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'}${item.authorEmail && item.authorEmail !== actor.email ? ` [Tác giả gốc: ${item.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1732,9 +1778,10 @@ export async function saveEditorialDocumentItem(
     uploaderName?: string;
     status: PublishStatus;
   },
-  existing?: FirestoreDocumentRecord | null
+  existing?: FirestoreDocumentRecord | null,
+  actorOptions?: ActorResolutionOptions
 ): Promise<FirestoreDocumentRecord> {
-  const actor = await resolveActiveActorContext(false);
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi đăng tài liệu.');
 
   const title = input.title.trim();
@@ -1764,8 +1811,8 @@ export async function saveEditorialDocumentItem(
     fileType: (input.fileType.trim() || 'PDF').slice(0, 40),
     fileSize: (input.fileSize.trim() || 'Liên kết trực tuyến').slice(0, 40),
     downloadUrl: urlCheck.normalizedUrl,
-    uploadDate: (input.uploadDate?.trim() || new Date().toLocaleDateString('vi-VN')).slice(0, 40),
-    uploaderName: (input.uploaderName?.trim() || actor.displayName || actor.email).slice(0, 120),
+    uploadDate: (input.uploadDate?.trim() || (isUpdate ? existing!.uploadDate : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
+    uploaderName: (input.uploaderName?.trim() || (isUpdate ? existing!.uploaderName : actor.displayName || actor.email)).slice(0, 120),
     uploaderEmail: (isUpdate ? existing!.uploaderEmail : actor.email).slice(0, 120),
     downloadCount: isUpdate ? existing!.downloadCount : 0,
     authorUid: isUpdate ? existing!.authorUid : actor.uid,
@@ -1793,7 +1840,7 @@ export async function saveEditorialDocumentItem(
         targetCollection: 'documentItems',
         targetId: id,
         targetTitle: record.title,
-        summary: `${isUpdate ? 'Cập nhật' : 'Đăng trực tiếp'} tài liệu [${record.fileType}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})`,
+        summary: `${isUpdate ? 'Cập nhật' : 'Đăng trực tiếp'} tài liệu [${record.fileType}] (${record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1803,8 +1850,11 @@ export async function saveEditorialDocumentItem(
   return record;
 }
 
-export async function deleteEditorialDocumentItem(item: FirestoreDocumentRecord): Promise<void> {
-  const actor = await resolveActiveActorContext(false);
+export async function deleteEditorialDocumentItem(
+  item: FirestoreDocumentRecord,
+  actorOptions?: ActorResolutionOptions
+): Promise<void> {
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
@@ -1821,7 +1871,7 @@ export async function deleteEditorialDocumentItem(item: FirestoreDocumentRecord)
         targetCollection: 'documentItems',
         targetId: item.id,
         targetTitle: item.title,
-        summary: `Đã xóa tài liệu [${item.fileType}] khỏi Kho tài liệu`,
+        summary: `Đã xóa tài liệu [${item.fileType}] khỏi Kho tài liệu${item.authorEmail && item.authorEmail !== actor.email ? ` [Tác giả gốc: ${item.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1833,9 +1883,10 @@ export async function saveEditorialSectionContent(
   sectionId: EditablePublicSectionId,
   payload: Record<string, unknown>,
   status: PublishStatus,
-  existing?: FirestoreSectionContentRecord | null
+  existing?: FirestoreSectionContentRecord | null,
+  actorOptions?: ActorResolutionOptions
 ): Promise<FirestoreSectionContentRecord> {
-  const actor = await resolveActiveActorContext(false);
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi lưu nội dung mục này.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
@@ -1880,7 +1931,7 @@ export async function saveEditorialSectionContent(
         targetCollection: 'sectionContents',
         targetId: sectionId,
         targetTitle: `Nội dung mục ${sectionId}`,
-        summary: `${isUpdate ? 'Cập nhật' : 'Tạo mới'} nội dung công khai mục [${sectionId}] (${status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})`,
+        summary: `${isUpdate ? 'Cập nhật' : 'Tạo mới'} nội dung công khai mục [${sectionId}] (${status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp'})${isUpdate && existing?.authorEmail && existing.authorEmail !== actor.email ? ` [Tác giả gốc: ${existing.authorEmail}]` : ''}`,
         createdAtIso: nowIso,
       }),
     ],
@@ -1901,8 +1952,11 @@ export async function saveEditorialSectionContent(
   };
 }
 
-export async function deleteEditorialSectionContent(sectionId: EditablePublicSectionId): Promise<void> {
-  const actor = await resolveActiveActorContext(false);
+export async function deleteEditorialSectionContent(
+  sectionId: EditablePublicSectionId,
+  actorOptions?: ActorResolutionOptions
+): Promise<void> {
+  const actor = await resolveActiveActorContext(actorOptions ?? false);
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền.');
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
