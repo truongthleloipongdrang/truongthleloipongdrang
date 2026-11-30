@@ -46,6 +46,7 @@ import {
   isAdminOrSuperAdminRecord,
 } from '../rbacTypes';
 import {
+  ActorResolutionOptions,
   fetchEditorialWorkspaceBundle,
   saveEditorialNewsItem,
   deleteEditorialNewsItem,
@@ -69,6 +70,7 @@ interface TeacherContentModalProps {
   currentMember: MemberUser | null;
   siteContent: SiteContent;
   initialSection?: MainSectionScopeKey;
+  preferAdminRestSession?: boolean;
   onContentMutated: () => Promise<void>;
 }
 
@@ -119,10 +121,18 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   currentMember,
   siteContent,
   initialSection,
+  preferAdminRestSession = false,
   onContentMutated,
 }) => {
   const grantedSections = useMemo(() => getGrantedMainSections(roleRecord), [roleRecord]);
   const isAdminActor = isAdminOrSuperAdminRecord(roleRecord);
+  const actorOptions = useMemo<ActorResolutionOptions>(
+    () => ({
+      preferAdminRestSession: Boolean(preferAdminRestSession),
+      expectedUid: roleRecord.uid || undefined,
+    }),
+    [preferAdminRestSession, roleRecord.uid]
+  );
 
   const [activeSection, setActiveSection] = useState<MainSectionScopeKey>(() => {
     if (initialSection && grantedSections.includes(initialSection)) return initialSection;
@@ -155,7 +165,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setLoading(true);
     setBanner(null);
     try {
-      const data = await fetchEditorialWorkspaceBundle(isAdminActor);
+      const data = await fetchEditorialWorkspaceBundle(isAdminActor, actorOptions);
       setBundle(data);
     } catch (err: any) {
       setBanner({
@@ -165,7 +175,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdminActor]);
+  }, [isAdminActor, actorOptions]);
 
   useEffect(() => {
     if (isOpen) {
@@ -240,7 +250,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
           sourceName: newsSourceName.trim() || undefined,
           status,
         },
-        editingNews
+        editingNews,
+        actorOptions
       );
       setShowNewsForm(false);
       setEditingNews(null);
@@ -337,7 +348,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
           highlight: actHighlight,
           status,
         },
-        editingActivity
+        editingActivity,
+        actorOptions
       );
       setShowActForm(false);
       setEditingActivity(null);
@@ -433,7 +445,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
           photos: galType === 'album' ? galAlbumPhotos : undefined,
           status,
         },
-        editingGallery
+        editingGallery,
+        actorOptions
       );
       setShowGalForm(false);
       setEditingGallery(null);
@@ -462,6 +475,10 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const [docFileType, setDocFileType] = useState('PDF');
   const [docFileSize, setDocFileSize] = useState('Liên kết trực tuyến');
   const [docUrl, setDocUrl] = useState('');
+  const [docUploadDate, setDocUploadDate] = useState(() => new Date().toLocaleDateString('vi-VN'));
+  const [docUploaderName, setDocUploaderName] = useState(
+    currentMember?.name || roleRecord.displayName || roleRecord.email
+  );
 
   const openDocCreate = () => {
     setEditingDoc(null);
@@ -471,6 +488,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setDocFileType('PDF');
     setDocFileSize('Liên kết trực tuyến');
     setDocUrl('');
+    setDocUploadDate(new Date().toLocaleDateString('vi-VN'));
+    setDocUploaderName(currentMember?.name || roleRecord.displayName || roleRecord.email);
     setShowDocForm(true);
     setBanner(null);
   };
@@ -483,6 +502,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setDocFileType(item.fileType);
     setDocFileSize(item.fileSize);
     setDocUrl(item.downloadUrl);
+    setDocUploadDate(item.uploadDate || new Date().toLocaleDateString('vi-VN'));
+    setDocUploaderName(item.uploaderName || item.authorEmail);
     setShowDocForm(true);
     setBanner(null);
   };
@@ -501,10 +522,17 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
           fileType: docFileType,
           fileSize: docFileSize,
           downloadUrl: docUrl,
-          uploaderName: currentMember?.name || roleRecord.displayName || roleRecord.email,
+          uploadDate: docUploadDate,
+          uploaderName:
+            docUploaderName.trim() ||
+            editingDoc?.uploaderName ||
+            currentMember?.name ||
+            roleRecord.displayName ||
+            roleRecord.email,
           status,
         },
-        editingDoc
+        editingDoc,
+        actorOptions
       );
       setShowDocForm(false);
       setEditingDoc(null);
@@ -621,7 +649,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
         };
       }
 
-      await saveEditorialSectionContent(secId, payload, status, currentSectionDoc);
+      await saveEditorialSectionContent(secId, payload, status, currentSectionDoc, actorOptions);
       await loadWorkspace();
       await onContentMutated();
       setBanner({
@@ -989,7 +1017,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                         type="button"
                                         onClick={async () => {
                                           try {
-                                            await deleteEditorialNewsItem(item);
+                                            await deleteEditorialNewsItem(item, actorOptions);
                                             setConfirmDeleteId(null);
                                             await loadWorkspace();
                                             await onContentMutated();
@@ -1282,7 +1310,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                         type="button"
                                         onClick={async () => {
                                           try {
-                                            await deleteEditorialActivityItem(item);
+                                            await deleteEditorialActivityItem(item, actorOptions);
                                             setConfirmDeleteId(null);
                                             await loadWorkspace();
                                             await onContentMutated();
@@ -1560,7 +1588,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                     type="button"
                                     onClick={async () => {
                                       try {
-                                        await deleteEditorialGalleryItem(item);
+                                        await deleteEditorialGalleryItem(item, actorOptions);
                                         await loadWorkspace();
                                         await onContentMutated();
                                         setBanner({ type: 'success', text: `Đã xóa "${item.title}".` });
@@ -1687,6 +1715,29 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                             />
                           </div>
 
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">Ngày đăng</label>
+                            <input
+                              type="text"
+                              value={docUploadDate}
+                              onChange={(e) => setDocUploadDate(e.target.value)}
+                              placeholder="VD: 20/10/2026"
+                              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              Tên người đăng hiển thị
+                            </label>
+                            <input
+                              type="text"
+                              value={docUploaderName}
+                              onChange={(e) => setDocUploaderName(e.target.value)}
+                              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white"
+                            />
+                          </div>
+
                           <div className="sm:col-span-3">
                             <label className="block text-xs font-bold text-slate-700 mb-1">Mô tả nội dung *</label>
                             <textarea
@@ -1784,7 +1835,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                     type="button"
                                     onClick={async () => {
                                       try {
-                                        await deleteEditorialDocumentItem(item);
+                                        await deleteEditorialDocumentItem(item, actorOptions);
                                         await loadWorkspace();
                                         await onContentMutated();
                                         setBanner({ type: 'success', text: `Đã xóa tài liệu "${item.title}".` });
@@ -1936,7 +1987,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                 onClick={async () => {
                                   setSaving(true);
                                   try {
-                                    await deleteEditorialSectionContent(secId);
+                                    await deleteEditorialSectionContent(secId, actorOptions);
                                     await loadWorkspace();
                                     await onContentMutated();
                                     setBanner({

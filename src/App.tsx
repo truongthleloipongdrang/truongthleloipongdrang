@@ -5,6 +5,7 @@ import {
   saveOnlineContent,
   isFirebaseConfigured,
   isOnlineAuthenticated,
+  getOnlineSession,
   hasPermission,
   loadPrivateStudents,
   savePrivateStudents,
@@ -72,8 +73,13 @@ import {
   toGalleryItemFromFirestore,
 } from './rbacTypes';
 import {
+  ActorResolutionOptions,
   fetchCurrentUserRoleRecord,
   fetchPublishedGranularContent,
+  saveEditorialNewsItem,
+  saveEditorialActivityItem,
+  saveEditorialGalleryItem,
+  saveEditorialDocumentItem,
 } from './rbacStore';
 import { ShieldCheck, CheckCircle2 } from 'lucide-react';
 import {
@@ -503,12 +509,32 @@ export default function App() {
     }
   }, []);
 
-  // Kích hoạt phiên quản trị sau khi đăng nhập thành công và đồng bộ ngay danh sách học sinh riêng tư
+  // Xác định chính xác phiên xác thực quản trị đang hoạt động (tránh nhầm lẫn token giữa Admin REST và thành viên Google SDK)
+  const getActiveAdminActorOptions = useCallback((): ActorResolutionOptions => {
+    if (isOnlineAuthenticated()) {
+      const restSession = getOnlineSession();
+      return {
+        preferAdminRestSession: true,
+        expectedUid: restSession?.uid || undefined,
+      };
+    }
+    return {
+      preferAdminRestSession: false,
+      expectedUid: currentUserRole?.uid || adminRoleRecord?.uid || undefined,
+    };
+  }, [currentUserRole?.uid, adminRoleRecord?.uid]);
+
+  // Kích hoạt phiên quản trị sau khi đăng nhập thành công và đồng bộ ngay danh sách học sinh riêng tư + vai trò RBAC
   const handleSyncPrivateStudentsAfterLogin = useCallback(
     async (previewFlag: boolean): Promise<StudentRecord[]> => {
       authSessionVersionRef.current += 1;
       setIsAdmin(true);
       setIsPreviewMode(previewFlag);
+      if (!previewFlag) {
+        void fetchCurrentUserRoleRecord(true)
+          .then((rec) => setAdminRoleRecord(rec))
+          .catch(() => {});
+      }
       return loadAdminPrivateStudents(previewFlag);
     },
     [loadAdminPrivateStudents]
@@ -899,6 +925,58 @@ export default function App() {
 
       case 'news':
         if (updatedCard.itemId) {
+          const existingGranularNews = granularBundle?.newsItems.find(
+            (n) => n.id === updatedCard.itemId
+          );
+          if (existingGranularNews && !isPreviewMode) {
+            const nextExternalUrl =
+              updatedCard.extraField3Value !== undefined
+                ? updatedCard.extraField3Value.trim()
+                : (updatedCard.externalUrl ?? existingGranularNews.externalUrl ?? '').trim();
+            const nextSourceName =
+              updatedCard.extraField4Value !== undefined
+                ? updatedCard.extraField4Value.trim()
+                : (updatedCard.sourceName ?? existingGranularNews.sourceName ?? '').trim();
+            const nextContentText = updatedCard.content || existingGranularNews.content;
+            setAdminNotice('⏳ Đang cập nhật trực tiếp bài viết giáo viên trên Cloud Firestore...');
+            void saveEditorialNewsItem(
+              {
+                title: updatedCard.title || existingGranularNews.title,
+                category: existingGranularNews.category,
+                categoryLabel: updatedCard.subtitle || existingGranularNews.categoryLabel,
+                summary:
+                  nextContentText.length > 180
+                    ? `${nextContentText.slice(0, 180)}...`
+                    : nextContentText,
+                content: nextContentText,
+                date: updatedCard.extraField1Value || existingGranularNews.date,
+                author: updatedCard.extraField2Value || existingGranularNews.author,
+                imageUrl: updatedCard.imageUrl || existingGranularNews.imageUrl,
+                isFeatured:
+                  updatedCard.isFeatured !== undefined
+                    ? updatedCard.isFeatured
+                    : existingGranularNews.isFeatured,
+                isExternalLink: Boolean(nextExternalUrl),
+                externalUrl: nextExternalUrl || undefined,
+                sourceName: nextSourceName || undefined,
+                status: existingGranularNews.status,
+              },
+              existingGranularNews,
+              getActiveAdminActorOptions()
+            )
+              .then(async () => {
+                await refreshPublishedGranularContent();
+                setAdminNotice(
+                  `✅ Đã cập nhật trực tiếp bài viết "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                );
+              })
+              .catch((e) =>
+                setAdminNotice(`❌ CHƯA lưu bài viết giáo viên lên Firestore: ${e?.message || e}`)
+              );
+            setTimeout(() => setAdminNotice(null), 4500);
+            return;
+          }
+
           nextContent.news = nextContent.news.map((n) =>
             n.id === updatedCard.itemId
               ? {
@@ -935,6 +1013,44 @@ export default function App() {
 
       case 'activities':
         if (updatedCard.itemId) {
+          const existingGranularActivity = granularBundle?.activityItems.find(
+            (a) => a.id === updatedCard.itemId
+          );
+          if (existingGranularActivity && !isPreviewMode) {
+            setAdminNotice('⏳ Đang cập nhật trực tiếp hoạt động giáo viên trên Cloud Firestore...');
+            void saveEditorialActivityItem(
+              {
+                title: updatedCard.title || existingGranularActivity.title,
+                category: existingGranularActivity.category,
+                categoryLabel: updatedCard.subtitle || existingGranularActivity.categoryLabel,
+                date: updatedCard.extraField1Value || existingGranularActivity.date,
+                description: updatedCard.content || existingGranularActivity.description,
+                content: existingGranularActivity.content,
+                imageUrl: updatedCard.imageUrl || existingGranularActivity.imageUrl,
+                images: existingGranularActivity.images,
+                videoUrl: existingGranularActivity.videoUrl,
+                highlight:
+                  updatedCard.highlight !== undefined
+                    ? updatedCard.highlight
+                    : existingGranularActivity.highlight,
+                status: existingGranularActivity.status,
+              },
+              existingGranularActivity,
+              getActiveAdminActorOptions()
+            )
+              .then(async () => {
+                await refreshPublishedGranularContent();
+                setAdminNotice(
+                  `✅ Đã cập nhật trực tiếp hoạt động "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                );
+              })
+              .catch((e) =>
+                setAdminNotice(`❌ CHƯA lưu hoạt động giáo viên lên Firestore: ${e?.message || e}`)
+              );
+            setTimeout(() => setAdminNotice(null), 4500);
+            return;
+          }
+
           nextContent.activities = nextContent.activities.map((a) =>
             a.id === updatedCard.itemId
               ? {
@@ -1111,6 +1227,43 @@ export default function App() {
 
       case 'documents':
         if (updatedCard.itemId) {
+          const existingGranularDoc = granularBundle?.documentItems.find(
+            (d) => d.id === updatedCard.itemId
+          );
+          if (existingGranularDoc && !isPreviewMode) {
+            setAdminNotice('⏳ Đang cập nhật trực tiếp tài liệu giáo viên trên Cloud Firestore...');
+            void saveEditorialDocumentItem(
+              {
+                title: updatedCard.title || existingGranularDoc.title,
+                category: existingGranularDoc.category,
+                categoryLabel: updatedCard.subtitle || existingGranularDoc.categoryLabel,
+                description: updatedCard.content || existingGranularDoc.description,
+                downloadUrl:
+                  updatedCard.extraField1Value !== undefined
+                    ? updatedCard.extraField1Value
+                    : existingGranularDoc.downloadUrl,
+                fileSize: updatedCard.extraField2Value || existingGranularDoc.fileSize,
+                fileType: updatedCard.extraField3Value || existingGranularDoc.fileType,
+                uploadDate: existingGranularDoc.uploadDate,
+                uploaderName: existingGranularDoc.uploaderName,
+                status: existingGranularDoc.status,
+              },
+              existingGranularDoc,
+              getActiveAdminActorOptions()
+            )
+              .then(async () => {
+                await refreshPublishedGranularContent();
+                setAdminNotice(
+                  `✅ Đã cập nhật trực tiếp tài liệu "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                );
+              })
+              .catch((e) =>
+                setAdminNotice(`❌ CHƯA lưu tài liệu giáo viên lên Firestore: ${e?.message || e}`)
+              );
+            setTimeout(() => setAdminNotice(null), 4500);
+            return;
+          }
+
           nextContent.documents = nextContent.documents.map((d) =>
             d.id === updatedCard.itemId
               ? {
@@ -1129,6 +1282,38 @@ export default function App() {
 
       case 'gallery':
         if (updatedCard.itemId) {
+          const existingGranularGallery = granularBundle?.galleryItems.find(
+            (g) => g.id === updatedCard.itemId
+          );
+          if (existingGranularGallery && !isPreviewMode) {
+            setAdminNotice('⏳ Đang cập nhật trực tiếp ảnh/album giáo viên trên Cloud Firestore...');
+            void saveEditorialGalleryItem(
+              {
+                itemType: existingGranularGallery.itemType,
+                title: updatedCard.title || existingGranularGallery.title,
+                category: existingGranularGallery.category,
+                date: updatedCard.extraField1Value || existingGranularGallery.date,
+                imageUrl: updatedCard.imageUrl || existingGranularGallery.imageUrl,
+                caption: updatedCard.content ?? existingGranularGallery.caption,
+                photos: existingGranularGallery.photos,
+                status: existingGranularGallery.status,
+              },
+              existingGranularGallery,
+              getActiveAdminActorOptions()
+            )
+              .then(async () => {
+                await refreshPublishedGranularContent();
+                setAdminNotice(
+                  `✅ Đã cập nhật trực tiếp "${updatedCard.title}" trong Thư viện ảnh trên Firestore.`
+                );
+              })
+              .catch((e) =>
+                setAdminNotice(`❌ CHƯA lưu thư viện ảnh lên Firestore: ${e?.message || e}`)
+              );
+            setTimeout(() => setAdminNotice(null), 4500);
+            return;
+          }
+
           nextContent.gallery = nextContent.gallery.map((g) =>
             g.id === updatedCard.itemId
               ? {
@@ -1227,6 +1412,42 @@ export default function App() {
 
   // Nhanh chóng bật/tắt ghim bài đăng nổi bật lên Trang Chủ
   const handleToggleFeatureNews = (newsId: string) => {
+    const existingGranularNews = granularBundle?.newsItems.find((n) => n.id === newsId);
+    if (existingGranularNews && !isPreviewMode) {
+      const nextFeatured = !existingGranularNews.isFeatured;
+      setAdminNotice('Đang lưu thay đổi ghim bài giáo viên lên Cloud Firestore...');
+      void saveEditorialNewsItem(
+        {
+          title: existingGranularNews.title,
+          category: existingGranularNews.category,
+          categoryLabel: existingGranularNews.categoryLabel,
+          summary: existingGranularNews.summary,
+          content: existingGranularNews.content,
+          date: existingGranularNews.date,
+          author: existingGranularNews.author,
+          imageUrl: existingGranularNews.imageUrl,
+          isFeatured: nextFeatured,
+          isExternalLink: existingGranularNews.isExternalLink,
+          externalUrl: existingGranularNews.externalUrl,
+          sourceName: existingGranularNews.sourceName,
+          status: existingGranularNews.status,
+        },
+        existingGranularNews,
+        getActiveAdminActorOptions()
+      )
+        .then(async () => {
+          await refreshPublishedGranularContent();
+          setAdminNotice(
+            nextFeatured
+              ? `✅ Đã ghim "${existingGranularNews.title}" lên Trang Chủ (Firestore).`
+              : `✅ Đã bỏ ghim "${existingGranularNews.title}" khỏi Trang Chủ (Firestore).`
+          );
+        })
+        .catch((e) => setAdminNotice(`❌ CHƯA lưu lên Firestore: ${e?.message || e}`));
+      setTimeout(() => setAdminNotice(null), 4000);
+      return;
+    }
+
     const target = content.news.find((n) => n.id === newsId);
     if (!target) return;
     const nextFeatured = !target.isFeatured;
@@ -1793,6 +2014,12 @@ export default function App() {
         memberLogList={memberLogList}
         initialTab={adminInitialTab}
         currentRoleRecord={adminRoleRecord || currentUserRole}
+        granularBundle={granularBundle}
+        onGranularContentMutated={refreshPublishedGranularContent}
+        onOpenTeacherWorkspace={() => {
+          setTeacherInitialSection(undefined);
+          setIsTeacherWorkspaceOpen(true);
+        }}
       />
 
       {/* Member Login Modal */}
@@ -1825,18 +2052,32 @@ export default function App() {
         );
       })()}
 
-      {/* Teacher Direct-Publishing Content Workspace (only mounted when user has active RBAC permissions) */}
-      {currentUserRole && hasAnyEditorialPermission(currentUserRole) && (
-        <TeacherContentModal
-          isOpen={isTeacherWorkspaceOpen}
-          onClose={() => setIsTeacherWorkspaceOpen(false)}
-          roleRecord={currentUserRole}
-          currentMember={currentMember}
-          siteContent={effectivePublicContent}
-          initialSection={teacherInitialSection}
-          onContentMutated={refreshPublishedGranularContent}
-        />
-      )}
+      {/* Teacher / Admin Direct-Publishing Content Workspace */}
+      {(() => {
+        const effectiveEditorialRole =
+          currentUserRole && hasAnyEditorialPermission(currentUserRole)
+            ? currentUserRole
+            : isAdmin && adminRoleRecord && hasAnyEditorialPermission(adminRoleRecord)
+            ? adminRoleRecord
+            : null;
+        if (!effectiveEditorialRole) return null;
+        const useAdminRest = Boolean(
+          (!currentUserRole || !hasAnyEditorialPermission(currentUserRole)) &&
+            isOnlineAuthenticated()
+        );
+        return (
+          <TeacherContentModal
+            isOpen={isTeacherWorkspaceOpen}
+            onClose={() => setIsTeacherWorkspaceOpen(false)}
+            roleRecord={effectiveEditorialRole}
+            currentMember={currentMember}
+            siteContent={effectivePublicContent}
+            initialSection={teacherInitialSection}
+            preferAdminRestSession={useAdminRest}
+            onContentMutated={refreshPublishedGranularContent}
+          />
+        );
+      })()}
 
       {/* Admissions Consolidated Summary Modal */}
       <AdmissionsSummaryModal
