@@ -95,16 +95,15 @@ export function isValidActivityCategorySlug(
 }
 
 /**
- * Chuẩn hóa mã danh mục hoạt động về đúng 1 trong 7 slug hợp lệ.
- * Chỉ ánh xạ theo slug chính thức hoặc bí danh trực tiếp, tuyệt đối không tự ý sửa đổi dữ liệu gốc.
+ * Thử chuẩn hóa mã danh mục về đúng 1 trong 7 slug hợp lệ.
+ * Trả về `null` nếu giá trị trống hoặc không xác định — KHÔNG ép âm thầm về 'day-hoc'.
  */
-export function normalizeActivityCategorySlug(
-  rawCategory: string | undefined | null,
-  fallback: CanonicalActivityCategorySlug = 'day-hoc'
-): CanonicalActivityCategorySlug {
-  if (typeof rawCategory !== 'string') return fallback;
+export function tryNormalizeActivityCategorySlug(
+  rawCategory: string | undefined | null
+): CanonicalActivityCategorySlug | null {
+  if (typeof rawCategory !== 'string') return null;
   const trimmed = rawCategory.trim();
-  if (!trimmed) return fallback;
+  if (!trimmed) return null;
   if (VALID_SLUG_SET.has(trimmed)) {
     return trimmed as CanonicalActivityCategorySlug;
   }
@@ -116,7 +115,18 @@ export function normalizeActivityCategorySlug(
   if (folded && SLUG_OR_LABEL_ALIASES[folded]) {
     return SLUG_OR_LABEL_ALIASES[folded];
   }
-  return fallback;
+  return null;
+}
+
+/**
+ * Chuẩn hóa mã danh mục hoạt động về đúng 1 trong 7 slug hợp lệ.
+ * Chỉ dùng fallback khi cần giá trị mặc định cho form chọn mới.
+ */
+export function normalizeActivityCategorySlug(
+  rawCategory: string | undefined | null,
+  fallback: CanonicalActivityCategorySlug = 'day-hoc'
+): CanonicalActivityCategorySlug {
+  return tryNormalizeActivityCategorySlug(rawCategory) ?? fallback;
 }
 
 /**
@@ -158,6 +168,8 @@ export function getCanonicalActivityCategoryLabel(
 
 export interface ActivityCategoryMismatchInfo {
   hasMismatch: boolean;
+  hasInvalidCategory: boolean;
+  rawInvalidCategory?: string;
   normalizedCategory: CanonicalActivityCategorySlug;
   canonicalLabel: string;
   storedLabel: string;
@@ -165,20 +177,34 @@ export interface ActivityCategoryMismatchInfo {
 }
 
 /**
- * Phát hiện tình trạng lệch giữa trường `category` và `categoryLabel` đang lưu trong dữ liệu.
- * Ví dụ: `category: 'day-hoc'` nhưng `categoryLabel: 'Phong trào Đội'`.
+ * Phát hiện tình trạng lệch giữa trường `category` và `categoryLabel` đang lưu trong dữ liệu,
+ * cũng như phát hiện mã `category` không hợp lệ/không xác định (không ép âm thầm về STEM).
  */
 export function detectCategoryLabelMismatch(
-  act: Pick<ActivityItem, 'category' | 'categoryLabel' | 'rawCategoryLabel'>
+  act: Pick<ActivityItem, 'category' | 'categoryLabel' | 'rawCategoryLabel' | 'rawInvalidCategory'>
 ): ActivityCategoryMismatchInfo {
-  const normalizedCategory = normalizeActivityCategorySlug(act.category);
-  const canonicalLabel = CANONICAL_LABEL_BY_SLUG[normalizedCategory];
+  const explicitInvalid =
+    typeof act.rawInvalidCategory === 'string' && act.rawInvalidCategory.trim()
+      ? act.rawInvalidCategory.trim()
+      : undefined;
+  const parsedSlug = explicitInvalid ? null : tryNormalizeActivityCategorySlug(act.category);
+  const hasInvalidCategory = Boolean(explicitInvalid || !parsedSlug);
+  const rawInvalidCategory =
+    explicitInvalid || (!parsedSlug ? String(act.category ?? '').trim() || '(trống)' : undefined);
+  const normalizedCategory = parsedSlug || 'day-hoc';
+  const canonicalLabel = hasInvalidCategory
+    ? `Danh mục không xác định (${rawInvalidCategory})`
+    : CANONICAL_LABEL_BY_SLUG[normalizedCategory];
   const storedLabel = String(act.rawCategoryLabel || act.categoryLabel || '').trim();
   const labelImpliedCategory = resolveCategorySlugFromLabel(storedLabel);
-  const hasMismatch = Boolean(labelImpliedCategory && labelImpliedCategory !== normalizedCategory);
+  const hasMismatch = Boolean(
+    !hasInvalidCategory && labelImpliedCategory && labelImpliedCategory !== normalizedCategory
+  );
 
   return {
     hasMismatch,
+    hasInvalidCategory,
+    rawInvalidCategory,
     normalizedCategory,
     canonicalLabel,
     storedLabel,
@@ -189,10 +215,11 @@ export function detectCategoryLabelMismatch(
 export type ActivityAuditSource = 'activityItems' | 'publicContent';
 
 export type ActivityAuditStatus =
-  | 'consistent'
+  | 'invalid_category'
   | 'mismatch_label'
   | 'suggest_change'
-  | 'needs_review';
+  | 'needs_review'
+  | 'consistent';
 
 export interface ActivityAuditInput {
   item: ActivityItem;
@@ -209,6 +236,8 @@ export interface ActivityCategoryAuditRow {
   currentCategoryLabel: string;
   storedCategoryLabel: string;
   hasLabelMismatch: boolean;
+  hasInvalidCategory?: boolean;
+  rawInvalidCategory?: string;
   status: ActivityAuditStatus;
   suggestedCategory: CanonicalActivityCategorySlug;
   suggestedCategoryLabel: string;
@@ -396,10 +425,47 @@ export function auditActivityCategories(
     const topSignal = ranked[0];
     const currentSignal = scores[currentCategory];
 
-    // 1. Trường hợp đặc biệt: Bài chào mừng Ngày Nhà giáo Việt Nam 20/11
     const teachersDay = isTeachersDayPost(foldedFull);
     const vanNgheScore = scores['van-nghe'].score;
     const doiScore = scores['doi-tntp'].score;
+
+    // 0. Trường hợp danh mục gốc không hợp lệ / không xác định (không tự ý coi là Dạy học & STEM)
+    if (mismatch.hasInvalidCategory) {
+      const suggestedSlug: CanonicalActivityCategorySlug =
+        mismatch.labelImpliedCategory ||
+        (topSignal && topSignal.score > 0 ? topSignal.slug : 'ngoai-khoa');
+      const suggestedLabel = CANONICAL_LABEL_BY_SLUG[suggestedSlug];
+      const candidates = Array.from(
+        new Set<CanonicalActivityCategorySlug>([
+          suggestedSlug,
+          ...(topSignal && topSignal.score > 0 ? [topSignal.slug] : []),
+          ...(teachersDay ? (['van-nghe', 'doi-tntp'] as CanonicalActivityCategorySlug[]) : []),
+        ])
+      );
+
+      rows.push({
+        id: item.id,
+        title: item.title,
+        source,
+        date: item.date || '',
+        authorEmail: item.authorEmail,
+        currentCategory,
+        currentCategoryLabel,
+        storedCategoryLabel,
+        hasLabelMismatch: true,
+        hasInvalidCategory: true,
+        rawInvalidCategory: mismatch.rawInvalidCategory,
+        status: 'invalid_category',
+        suggestedCategory: suggestedSlug,
+        suggestedCategoryLabel: suggestedLabel,
+        candidateCategories: candidates,
+        needsManualContentReview: true,
+        reason: `Danh mục đang lưu ("${mismatch.rawInvalidCategory || 'trống'}") không nằm trong 7 danh mục chuẩn. Hệ thống không tự ý ép về "Dạy học & STEM" — đề xuất chọn đúng danh mục "${suggestedLabel}" sau khi kiểm tra nội dung.`,
+        contentPreview: fullContentPreview,
+        item,
+      });
+      continue;
+    }
 
     if (mismatch.hasMismatch && mismatch.labelImpliedCategory) {
       const implied = mismatch.labelImpliedCategory;
@@ -585,12 +651,13 @@ export function auditActivityCategories(
     });
   }
 
-  // Sắp xếp ưu tiên: lệch nhãn -> đề xuất đổi -> cần đọc nội dung -> đã khớp
+  // Sắp xếp ưu tiên: danh mục không hợp lệ -> lệch nhãn -> đề xuất đổi -> cần đọc nội dung -> đã khớp
   const priority: Record<ActivityAuditStatus, number> = {
-    mismatch_label: 0,
-    suggest_change: 1,
-    needs_review: 2,
-    consistent: 3,
+    invalid_category: 0,
+    mismatch_label: 1,
+    suggest_change: 2,
+    needs_review: 3,
+    consistent: 4,
   };
   return rows.sort((a, b) => priority[a.status] - priority[b.status]);
 }

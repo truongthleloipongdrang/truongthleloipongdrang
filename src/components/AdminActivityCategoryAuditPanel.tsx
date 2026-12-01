@@ -93,7 +93,10 @@ export const AdminActivityCategoryAuditPanel: React.FC<
   );
 
   const mismatchCount = useMemo(
-    () => auditRows.filter((r) => r.status === 'mismatch_label').length,
+    () =>
+      auditRows.filter(
+        (r) => r.status === 'mismatch_label' || r.status === 'invalid_category'
+      ).length,
     [auditRows]
   );
   const suggestCount = useMemo(
@@ -551,7 +554,7 @@ export const AdminActivityCategoryAuditPanel: React.FC<
                   <div
                     key={key}
                     className={`border rounded-xl p-3 space-y-2 transition-colors ${
-                      row.status === 'mismatch_label'
+                      row.status === 'invalid_category' || row.status === 'mismatch_label'
                         ? 'bg-red-50/40 border-red-200'
                         : row.status === 'suggest_change'
                         ? 'bg-amber-50/40 border-amber-200'
@@ -571,6 +574,11 @@ export const AdminActivityCategoryAuditPanel: React.FC<
                         />
                         <div className="min-w-0 space-y-1 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                            {row.status === 'invalid_category' && (
+                              <span className="bg-red-600 text-white font-extrabold px-2 py-0.5 rounded-full">
+                                Danh mục không hợp lệ ({row.rawInvalidCategory || 'trống'})
+                              </span>
+                            )}
                             {row.status === 'mismatch_label' && (
                               <span className="bg-red-100 text-red-800 font-extrabold px-2 py-0.5 rounded-full">
                                 Lệch category / categoryLabel

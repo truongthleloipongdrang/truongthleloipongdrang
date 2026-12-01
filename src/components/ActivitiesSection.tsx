@@ -23,6 +23,7 @@ import { ActivityItem, EditableCardPayload } from '../types';
 import {
   getCanonicalActivityCategoryLabel,
   normalizeActivityCategorySlug,
+  tryNormalizeActivityCategorySlug,
 } from '../activityCategoryHelpers';
 import { matchesVietnameseSearch } from '../searchUtils';
 import {
@@ -65,6 +66,16 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
     }
   }, [initialSelectedActivityId, activities, onClearInitialActivity]);
 
+  // Giữ modal chi tiết đồng bộ ngay khi Quản trị viên chỉnh sửa hoặc đổi trạng thái nổi bật
+  useEffect(() => {
+    setSelectedActivity((prev) => {
+      if (!prev) return null;
+      const refreshed = activities.find((a) => a.id === prev.id);
+      if (!refreshed) return null;
+      return JSON.stringify(refreshed) === JSON.stringify(prev) ? prev : refreshed;
+    });
+  }, [activities]);
+
   // Close modal on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -93,9 +104,13 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   ];
 
   const filtered = activities.filter((a) => {
-    const normalizedCat = normalizeActivityCategorySlug(a.category);
-    const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedCat);
-    const matchesCat = filterCategory === 'all' || normalizedCat === filterCategory;
+    const validSlug = a.rawInvalidCategory ? null : tryNormalizeActivityCategorySlug(a.category);
+    const canonicalLabel = validSlug
+      ? getCanonicalActivityCategoryLabel(validSlug)
+      : a.categoryLabel || `Danh mục không xác định (${a.rawInvalidCategory || a.category || 'trống'})`;
+    // Không bao giờ gộp âm thầm danh mục không hợp lệ vào bộ lọc "Dạy học & STEM"
+    const matchesCat =
+      filterCategory === 'all' || (validSlug !== null && validSlug === filterCategory);
     const searchableBody = extractPlainTextFromArticle({
       content: a.content,
       blocks: a.blocks,
@@ -106,7 +121,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       a.description,
       searchableBody,
       canonicalLabel,
-      normalizedCat,
+      validSlug || String(a.category || ''),
       a.date,
     ]);
     return matchesCat && matchesQuery;

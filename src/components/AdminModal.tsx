@@ -30,6 +30,7 @@ import { AdminEditorialLogsPanel } from './AdminEditorialLogsPanel';
 import {
   AdminEditorialContentManager,
   EditorialSectionFilter,
+  InitialEditorialEditTarget,
 } from './AdminEditorialContentManager';
 import { AdminActivityCategoryAuditPanel } from './AdminActivityCategoryAuditPanel';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -111,6 +112,7 @@ import {
   exportRegistrationsToExcel,
   exportRegistrationsToCsv,
   ADMISSIONS_UPDATE_EVENT,
+  NEW_ADMISSION_NOTIFICATION_EVENT,
   syncAdmissionsWithFirestore,
 } from '../admissionsStorage';
 import {
@@ -157,6 +159,8 @@ interface AdminModalProps {
   onResetContent: () => void;
   memberLogList: MemberUser[];
   initialTab?: AdminTabKey;
+  initialEditorialTarget?: InitialEditorialEditTarget | null;
+  onConsumeInitialEditorialTarget?: () => void;
   currentRoleRecord?: UserRoleRecord | null;
   granularBundle?: GranularPublicBundle | null;
   onGranularContentMutated?: () => Promise<void>;
@@ -181,6 +185,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   onResetContent,
   memberLogList,
   initialTab,
+  initialEditorialTarget = null,
+  onConsumeInitialEditorialTarget,
   currentRoleRecord = null,
   granularBundle = null,
   onGranularContentMutated,
@@ -330,9 +336,16 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     const handleUpdate = () => {
       setAdmissionsList(getStoredRegistrations());
     };
+    if (isOpen) {
+      setAdmissionsList(getStoredRegistrations());
+    }
     window.addEventListener(ADMISSIONS_UPDATE_EVENT, handleUpdate);
-    return () => window.removeEventListener(ADMISSIONS_UPDATE_EVENT, handleUpdate);
-  }, []);
+    window.addEventListener(NEW_ADMISSION_NOTIFICATION_EVENT, handleUpdate);
+    return () => {
+      window.removeEventListener(ADMISSIONS_UPDATE_EVENT, handleUpdate);
+      window.removeEventListener(NEW_ADMISSION_NOTIFICATION_EVENT, handleUpdate);
+    };
+  }, [isOpen]);
 
   // Listen to new feedback submissions in real time
   useEffect(() => {
@@ -352,6 +365,24 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   const pendingRegistrationsCount = admissionsList.filter((r) => r.status === 'pending').length;
   const pendingFeedbackCount = feedbackList.filter((f) => f.status === 'pending').length;
+
+  // Đồng bộ tự động cả Tuyển sinh và Ý kiến ngay khi mở Bảng Quản Trị (để hiển thị chính xác số hồ sơ chờ xử lý ở mọi tab)
+  useEffect(() => {
+    if (!isOpen || !isAdmin) return;
+    if (isTrustedPreviewEnvironment()) {
+      setAdmissionsList([...MOCK_PREVIEW_ADMISSIONS]);
+      setFeedbackList([...MOCK_PREVIEW_FEEDBACK]);
+      return;
+    }
+    if (isOnlineAuthenticated()) {
+      syncAdmissionsWithFirestore(false)
+        .then((list) => setAdmissionsList(list))
+        .catch(() => {});
+      syncFeedbackWithFirestore(false)
+        .then((list) => setFeedbackList(list))
+        .catch(() => {});
+    }
+  }, [isOpen, isAdmin]);
 
   // Tự động tải lại danh sách ý kiến đóng góp khi mở tab 'feedback'
   useEffect(() => {
@@ -1182,6 +1213,78 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             <span>
               <strong>LƯU Ý XEM TRƯỚC (GOOGLE AI STUDIO):</strong> Bạn đang ở chế độ xem trước giao diện nội bộ với dữ liệu mẫu. Mọi thay đổi không ghi vào Cloud Firestore Production và không ảnh hưởng đến dữ liệu trường học.
             </span>
+          </div>
+        )}
+
+        {/* Persistent Inbox Notification Bar inside Admin Dashboard (always visible across all tabs) */}
+        {isAdmin && (
+          <div
+            className={`px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+              pendingRegistrationsCount > 0 || pendingFeedbackCount > 0
+                ? 'bg-amber-50/95 border-amber-200'
+                : 'bg-emerald-50/70 border-emerald-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+              <Bell
+                className={`w-4 h-4 shrink-0 ${
+                  pendingRegistrationsCount > 0 || pendingFeedbackCount > 0
+                    ? 'text-amber-600 animate-bounce'
+                    : 'text-emerald-700'
+                }`}
+              />
+              <span>
+                {pendingRegistrationsCount > 0 || pendingFeedbackCount > 0
+                  ? 'Thông báo tiếp nhận phụ huynh đang chờ xử lý:'
+                  : 'Hộp thư tiếp nhận phụ huynh (đã xử lý toàn bộ):'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('admissions_registrations')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                  pendingRegistrationsCount > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-400/40 shadow-xs'
+                    : activeTab === 'admissions_registrations'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-200'
+                }`}
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Tuyển Sinh</span>
+                {pendingRegistrationsCount > 0 ? (
+                  <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                    {pendingRegistrationsCount} mới
+                  </span>
+                ) : (
+                  <span className="text-[10px] opacity-80">({admissionsList.length} hồ sơ)</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('feedback')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                  pendingFeedbackCount > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-400/40 shadow-xs'
+                    : activeTab === 'feedback'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-200'
+                }`}
+              >
+                <MessageSquareText className="w-3.5 h-3.5" />
+                <span>Ý Kiến &amp; Liên Hệ</span>
+                {pendingFeedbackCount > 0 ? (
+                  <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                    {pendingFeedbackCount} mới
+                  </span>
+                ) : (
+                  <span className="text-[10px] opacity-80">({feedbackList.length} thư)</span>
+                )}
+              </button>
+            </div>
           </div>
         )}
 
@@ -2572,6 +2675,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   isPreviewMode={isPreviewSession}
                   currentRoleRecord={currentRoleRecord}
                   initialSectionFilter={editorialSectionFilter}
+                  initialEditTarget={initialEditorialTarget}
+                  onConsumeInitialEditTarget={onConsumeInitialEditorialTarget}
                   legacyContent={content}
                   onGranularContentMutated={async () => {
                     if (onGranularContentMutated) {

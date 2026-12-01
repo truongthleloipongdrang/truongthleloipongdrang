@@ -192,6 +192,8 @@ export interface ActivityItem {
   categoryLabel: string;
   /** Nhãn categoryLabel gốc lưu trong Firestore/JSON nếu khác nhãn chuẩn (chỉ dùng để rà soát lệch nhãn, không ghi đè hiển thị công khai). */
   rawCategoryLabel?: string;
+  /** Lưu mã danh mục gốc nếu không thuộc 7 danh mục chuẩn, tránh ép âm thầm về Dạy học & STEM. */
+  rawInvalidCategory?: string;
   date: string;
   description: string;
   content?: string;
@@ -206,6 +208,14 @@ export interface ActivityItem {
   authorEmail?: string;
   status?: 'published' | 'draft';
 }
+
+export type DataSyncStatus =
+  | 'loading'
+  | 'loaded'
+  | 'empty'
+  | 'offline'
+  | 'permission_denied'
+  | 'firebase_error';
 
 export interface AdmissionStep {
   step: number;

@@ -86,11 +86,18 @@ export type EditorialSectionFilter =
   | 'documents'
   | 'sections';
 
+export interface InitialEditorialEditTarget {
+  kind: 'news' | 'activities' | 'gallery' | 'documents';
+  id: string;
+}
+
 interface AdminEditorialContentManagerProps {
   isAdmin: boolean;
   isPreviewMode?: boolean;
   currentRoleRecord?: UserRoleRecord | null;
   initialSectionFilter?: EditorialSectionFilter;
+  initialEditTarget?: InitialEditorialEditTarget | null;
+  onConsumeInitialEditTarget?: () => void;
   legacyContent?: SiteContent;
   onGranularContentMutated: () => Promise<void>;
 }
@@ -209,6 +216,8 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
   isPreviewMode = false,
   currentRoleRecord = null,
   initialSectionFilter = 'all',
+  initialEditTarget = null,
+  onConsumeInitialEditTarget,
   legacyContent,
   onGranularContentMutated,
 }) => {
@@ -451,6 +460,41 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
       );
     }
   };
+
+  // Khi quản trị viên bấm "Chỉnh sửa" từ thẻ công khai của một bài giáo viên,
+  // tự động mở ngay trình biên tập đa phương tiện đầy đủ cho đúng bản ghi đó.
+  useEffect(() => {
+    if (!initialEditTarget || !bundle) return;
+    if (initialEditTarget.kind === 'news') {
+      const found = bundle.newsItems.find((x) => x.id === initialEditTarget.id);
+      if (found) {
+        setSectionFilter('news');
+        openEditor({ kind: 'news', item: found });
+        onConsumeInitialEditTarget?.();
+      }
+    } else if (initialEditTarget.kind === 'activities') {
+      const found = bundle.activityItems.find((x) => x.id === initialEditTarget.id);
+      if (found) {
+        setSectionFilter('activities');
+        openEditor({ kind: 'activities', item: found });
+        onConsumeInitialEditTarget?.();
+      }
+    } else if (initialEditTarget.kind === 'gallery') {
+      const found = bundle.galleryItems.find((x) => x.id === initialEditTarget.id);
+      if (found) {
+        setSectionFilter('gallery');
+        openEditor({ kind: 'gallery', item: found });
+        onConsumeInitialEditTarget?.();
+      }
+    } else if (initialEditTarget.kind === 'documents') {
+      const found = bundle.documentItems.find((x) => x.id === initialEditTarget.id);
+      if (found) {
+        setSectionFilter('documents');
+        openEditor({ kind: 'documents', item: found });
+        onConsumeInitialEditTarget?.();
+      }
+    }
+  }, [initialEditTarget, bundle, onConsumeInitialEditTarget]);
 
   const handleAddAlbumPhoto = () => {
     const url = newAlbumPhotoUrl.trim();
