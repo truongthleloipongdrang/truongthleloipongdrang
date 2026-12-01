@@ -552,6 +552,7 @@ export function parseSafeInlineTokens(input: string): SafeInlineToken[] {
 
 const MULTIMEDIA_MARKER_PREFIX = '[[LL_MULTIMEDIA_V1:';
 const MULTIMEDIA_MARKER_SUFFIX = ']]';
+const RAW_MULTIMEDIA_JSON_PATTERN = /\{"v"\s*:\s*1\s*,\s*"(?:b|vid)"\s*:\s*\[/;
 
 export interface ParsedArticlePayload {
   plainText: string;
@@ -560,21 +561,333 @@ export interface ParsedArticlePayload {
   hasStructuredContent: boolean;
 }
 
-export function sanitizeArticleBlocks(rawBlocks: unknown): ArticleBlock[] {
-  if (!Array.isArray(rawBlocks)) return [];
+/**
+ * Kiểm tra chuỗi có chứa mã kỹ thuật đóng gói đa phương tiện nội bộ hay không.
+ */
+export function containsMultimediaMarker(raw: string | undefined | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  return raw.includes(MULTIMEDIA_MARKER_PREFIX) || RAW_MULTIMEDIA_JSON_PATTERN.test(raw);
+}
+
+/**
+ * Chuẩn hóa ký tự xuống dòng dễ đọc và dọn sạch các mảnh đánh dấu kỹ thuật sót lại.
+ */
+export function normalizeReadableLineBreaks(raw: string | undefined | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    // Chuyển các chuỗi \n hoặc \r\n bị thoát hai lần từ JSON thành xuống dòng thực
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '  ');
+
+  // Loại bỏ ký tự đóng marker sót lại ở đầu/cuối nếu chuỗi bị cắt trước đây
+  text = text.replace(/\[\[LL_MULTIMEDIA_V1:/g, '');
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text.trim();
+}
+
+function normalizeComparableText(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Trích xuất đối tượng JSON cân bằng dấu ngoặc nhọn bắt đầu tại `startIdx` (kể cả khi nội dung có `]]` hoặc bị cắt cụt).
+ */
+function extractBalancedJsonObject(
+  source: string,
+  startIdx: number
+): { jsonText: string; endIdx: number; complete: boolean } | null {
+  if (startIdx < 0 || startIdx >= source.length || source[startIdx] !== '{') {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          jsonText: source.slice(startIdx, i + 1),
+          endIdx: i + 1,
+          complete: true,
+        };
+      }
+    }
+  }
+
+  return {
+    jsonText: source.slice(startIdx),
+    endIdx: source.length,
+    complete: false,
+  };
+}
+
+function decodeJsonStringFragment(rawInner: string): string {
+  if (!rawInner) return '';
+  // Bỏ dấu gạch chéo lẻ ở cuối nếu chuỗi bị cắt cụt giữa ký tự escape
+  let safeInner = rawInner;
+  let trailingSlashes = 0;
+  for (let i = safeInner.length - 1; i >= 0 && safeInner[i] === '\\'; i -= 1) {
+    trailingSlashes += 1;
+  }
+  if (trailingSlashes % 2 === 1) {
+    safeInner = safeInner.slice(0, -1);
+  }
+  try {
+    const decoded = JSON.parse(`"${safeInner}"`);
+    if (typeof decoded === 'string') return decoded;
+  } catch {
+    // Fallback giải mã thủ công các escape JSON phổ biến
+  }
+  return safeInner
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '  ')
+    .replace(/\\"/g, '"')
+    .replace(/\\\//g, '/')
+    .replace(/\\\\/g, '\\');
+}
+
+/**
+ * Khôi phục an toàn các khối văn bản, hình ảnh và video từ một chuỗi `LL_MULTIMEDIA_V1` bị cắt cụt hoặc hỏng JSON.
+ * Đảm bảo KHÔNG BAO GIỜ phát sinh chuỗi JSON thô hay thẻ kỹ thuật ra màn hình người đọc.
+ */
+function recoverFromCorruptedMultimediaPayload(
+  rawFragment: string,
+  depth: number
+): { blocks: ArticleBlock[]; videos: VideoAttachment[] } {
+  const recoveredBlocks: ArticleBlock[] = [];
+  const recoveredVideos: VideoAttachment[] = [];
+  const seenVideoCanonical = new Set<string>();
+  const seenImageUrls = new Set<string>();
+  const seenTextKeys = new Set<string>();
+
+  if (!rawFragment || depth > 5) {
+    return { blocks: [], videos: [] };
+  }
+
+  const pushUniqueBlock = (blk: ArticleBlock) => {
+    if (blk.type === 'video') {
+      if (seenVideoCanonical.has(blk.video.canonicalUrl)) return;
+      seenVideoCanonical.add(blk.video.canonicalUrl);
+      recoveredBlocks.push(blk);
+      return;
+    }
+    if (blk.type === 'image') {
+      if (seenImageUrls.has(blk.imageUrl)) return;
+      seenImageUrls.add(blk.imageUrl);
+      recoveredBlocks.push(blk);
+      return;
+    }
+    if (blk.type === 'paragraph' || blk.type === 'subheading') {
+      const key = `${blk.type}:${normalizeComparableText(blk.text)}`;
+      if (!key || seenTextKeys.has(key)) return;
+      seenTextKeys.add(key);
+      recoveredBlocks.push(blk);
+      return;
+    }
+    recoveredBlocks.push(blk);
+  };
+
+  // Bước 1: Quét tất cả các đối tượng block hoàn chỉnh bên trong chuỗi bị cắt cụt
+  const blockObjStartRegex = /\{\s*"(?:id|type)"\s*:/g;
+  let match: RegExpExecArray | null;
+  let lastParsedEnd = 0;
+
+  while ((match = blockObjStartRegex.exec(rawFragment)) !== null) {
+    if (match.index < lastParsedEnd) continue;
+    const extracted = extractBalancedJsonObject(rawFragment, match.index);
+    if (!extracted) continue;
+    if (extracted.complete) {
+      try {
+        const obj = JSON.parse(extracted.jsonText);
+        const sanitized = sanitizeArticleBlocksInternal([obj], depth + 1);
+        for (const blk of sanitized.blocks) {
+          pushUniqueBlock(blk);
+        }
+        for (const vid of sanitized.videos) {
+          if (!seenVideoCanonical.has(vid.canonicalUrl)) {
+            seenVideoCanonical.add(vid.canonicalUrl);
+            recoveredVideos.push(vid);
+          }
+        }
+        lastParsedEnd = extracted.endIdx;
+        blockObjStartRegex.lastIndex = extracted.endIdx;
+        continue;
+      } catch {
+        // Tiếp tục sang bước khôi phục từng trường bên dưới
+      }
+    }
+  }
+
+  // Bước 2: Khôi phục đoạn văn/tiêu đề bị cắt dở (thiếu dấu ngoặc đóng cuối chuỗi)
+  const partialTextRegex = /"type"\s*:\s*"(paragraph|subheading)"[^{}]*?"text"\s*:\s*"((?:\\.|[^"\\])*)/g;
+  let textMatch: RegExpExecArray | null;
+  let partialIdx = 0;
+  while ((textMatch = partialTextRegex.exec(rawFragment)) !== null) {
+    const blockType = textMatch[1] === 'subheading' ? 'subheading' : 'paragraph';
+    const rawText = decodeJsonStringFragment(textMatch[2] || '');
+    if (!rawText.trim()) continue;
+    if (containsMultimediaMarker(rawText) && depth < 5) {
+      const nested = unwrapMultimediaString(rawText, depth + 1);
+      for (const blk of nested.blocks) pushUniqueBlock(blk);
+      for (const vid of nested.videos) {
+        if (!seenVideoCanonical.has(vid.canonicalUrl)) {
+          seenVideoCanonical.add(vid.canonicalUrl);
+          recoveredVideos.push(vid);
+        }
+      }
+      if (nested.blocks.length === 0 && nested.plainText) {
+        pushUniqueBlock({
+          id: `blk-rec-txt-${partialIdx++}`,
+          type: blockType,
+          text: nested.plainText,
+        });
+      }
+    } else {
+      const clean = normalizeReadableLineBreaks(rawText);
+      if (clean) {
+        pushUniqueBlock({
+          id: `blk-rec-txt-${partialIdx++}`,
+          type: blockType,
+          text: clean,
+        });
+      }
+    }
+  }
+
+  // Bước 3: Khôi phục ảnh HTTPS hợp lệ bị cắt dở
+  const partialImgRegex = /"imageUrl"\s*:\s*"((?:\\.|[^"\\])+)"/g;
+  let imgMatch: RegExpExecArray | null;
+  let imgIdx = 0;
+  while ((imgMatch = partialImgRegex.exec(rawFragment)) !== null) {
+    const url = decodeJsonStringFragment(imgMatch[1] || '');
+    const chk = validateHttpsImageUrl(url);
+    if (chk.valid && chk.normalizedUrl && !seenImageUrls.has(chk.normalizedUrl)) {
+      pushUniqueBlock({
+        id: `blk-rec-img-${imgIdx++}`,
+        type: 'image',
+        imageUrl: chk.normalizedUrl,
+      });
+    }
+  }
+
+  // Bước 4: Khôi phục mọi liên kết video hợp lệ thuộc danh sách nền tảng được phép (YouTube, Shorts, TikTok, Facebook, Vimeo, Google Drive)
+  const urlCandidatesRegex = /"(?:originalUrl|canonicalUrl|embedUrl)"\s*:\s*"((?:\\.|[^"\\])+)"/g;
+  let urlMatch: RegExpExecArray | null;
+  let vidIdx = 0;
+  while ((urlMatch = urlCandidatesRegex.exec(rawFragment)) !== null) {
+    const candidate = decodeJsonStringFragment(urlMatch[1] || '');
+    const built = buildVideoAttachmentFromUrl(candidate, { id: `vid-rec-${vidIdx++}` });
+    if (built.valid && built.video && !seenVideoCanonical.has(built.video.canonicalUrl)) {
+      pushUniqueBlock({
+        id: `blk-rec-vid-${vidIdx}`,
+        type: 'video',
+        video: built.video,
+      });
+    }
+  }
+
+  return { blocks: recoveredBlocks, videos: recoveredVideos };
+}
+
+function deduplicateBlocks(blocks: ArticleBlock[]): ArticleBlock[] {
   const result: ArticleBlock[] = [];
+  const seenVideoUrls = new Set<string>();
+
+  for (const blk of blocks) {
+    if (blk.type === 'video') {
+      if (seenVideoUrls.has(blk.video.canonicalUrl)) continue;
+      seenVideoUrls.add(blk.video.canonicalUrl);
+      result.push(blk);
+      continue;
+    }
+
+    const prev = result[result.length - 1];
+    if (
+      prev &&
+      prev.type === blk.type &&
+      (blk.type === 'paragraph' || blk.type === 'subheading') &&
+      prev.type === blk.type &&
+      normalizeComparableText(prev.text) === normalizeComparableText(blk.text)
+    ) {
+      continue;
+    }
+
+    result.push(blk);
+  }
+  return result;
+}
+
+function sanitizeArticleBlocksInternal(
+  rawBlocks: unknown,
+  depth = 0
+): { blocks: ArticleBlock[]; videos: VideoAttachment[] } {
+  if (!Array.isArray(rawBlocks) || depth > 5) return { blocks: [], videos: [] };
+  const result: ArticleBlock[] = [];
+  const extraVideos: VideoAttachment[] = [];
+
   for (let idx = 0; idx < rawBlocks.length; idx += 1) {
     const item = rawBlocks[idx];
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === 'string' && obj.id ? obj.id : `blk-${idx}-${Date.now()}`;
-    if (obj.type === 'paragraph' && typeof obj.text === 'string' && obj.text.trim()) {
-      result.push({ id, type: 'paragraph', text: obj.text.trim() });
-    } else if (obj.type === 'subheading' && typeof obj.text === 'string' && obj.text.trim()) {
-      result.push({ id, type: 'subheading', text: obj.text.trim() });
+
+    if (
+      (obj.type === 'paragraph' || obj.type === 'subheading') &&
+      typeof obj.text === 'string' &&
+      obj.text.trim()
+    ) {
+      if (containsMultimediaMarker(obj.text) && depth < 5) {
+        const unwrapped = unwrapMultimediaString(obj.text, depth + 1);
+        if (unwrapped.blocks.length > 0) {
+          result.push(...unwrapped.blocks);
+        } else if (unwrapped.plainText) {
+          result.push({
+            id,
+            type: obj.type,
+            text: unwrapped.plainText,
+          });
+        }
+        if (unwrapped.videos.length > 0) {
+          extraVideos.push(...unwrapped.videos);
+        }
+      } else {
+        const cleanText = normalizeReadableLineBreaks(obj.text);
+        if (cleanText) {
+          result.push({ id, type: obj.type, text: cleanText });
+        }
+      }
     } else if (obj.type === 'list' && Array.isArray(obj.items)) {
       const cleanItems = obj.items
-        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .map((s) => (typeof s === 'string' ? sanitizeDisplayText(s) : ''))
         .filter(Boolean);
       if (cleanItems.length > 0) {
         result.push({
@@ -587,29 +900,244 @@ export function sanitizeArticleBlocks(rawBlocks: unknown): ArticleBlock[] {
     } else if (obj.type === 'image' && typeof obj.imageUrl === 'string') {
       const imgCheck = validateHttpsImageUrl(obj.imageUrl);
       if (imgCheck.valid && imgCheck.normalizedUrl) {
+        const cleanCaption =
+          typeof obj.caption === 'string' ? sanitizeDisplayText(obj.caption) : '';
+        const cleanAlt = typeof obj.alt === 'string' ? sanitizeDisplayText(obj.alt) : '';
         result.push({
           id,
           type: 'image',
           imageUrl: imgCheck.normalizedUrl,
-          caption: typeof obj.caption === 'string' && obj.caption.trim() ? obj.caption.trim() : undefined,
-          alt: typeof obj.alt === 'string' && obj.alt.trim() ? obj.alt.trim() : undefined,
+          caption: cleanCaption || undefined,
+          alt: cleanAlt || undefined,
         });
       }
     } else if (obj.type === 'video' && obj.video) {
       const safeVid = sanitizeStoredVideoAttachment(obj.video);
       if (safeVid) {
-        result.push({ id, type: 'video', video: safeVid });
+        const cleanedVid: VideoAttachment = {
+          ...safeVid,
+          title: safeVid.title ? sanitizeDisplayText(safeVid.title) || undefined : undefined,
+          caption: safeVid.caption ? sanitizeDisplayText(safeVid.caption) || undefined : undefined,
+        };
+        result.push({ id, type: 'video', video: cleanedVid });
       }
     }
   }
-  return result;
+
+  return {
+    blocks: deduplicateBlocks(result),
+    videos: extraVideos,
+  };
+}
+
+/**
+ * Tách và giải mã đệ quy mọi thẻ `[[LL_MULTIMEDIA_V1:...]]` (kể cả lồng nhiều lớp, lặp nhiều marker,
+ * JSON nguyên khối không có tiền tố, hoặc chuỗi bị cắt cụt) thành khối nội dung sạch.
+ */
+function unwrapMultimediaString(
+  rawText: string | undefined | null,
+  depth = 0
+): { plainText: string; blocks: ArticleBlock[]; videos: VideoAttachment[] } {
+  if (!rawText || typeof rawText !== 'string') {
+    return { plainText: '', blocks: [], videos: [] };
+  }
+  if (depth > 5) {
+    return {
+      plainText: normalizeReadableLineBreaks(rawText),
+      blocks: [],
+      videos: [],
+    };
+  }
+
+  const outerSegments: string[] = [];
+  const decodedBlocks: ArticleBlock[] = [];
+  const decodedVideos: VideoAttachment[] = [];
+
+  let cursor = 0;
+  let foundAnyMarker = false;
+
+  while (cursor < rawText.length) {
+    const markerIdx = rawText.indexOf(MULTIMEDIA_MARKER_PREFIX, cursor);
+    const remaining = rawText.slice(cursor);
+    const rawJsonMatch = RAW_MULTIMEDIA_JSON_PATTERN.exec(remaining);
+    const rawJsonIdx = rawJsonMatch ? cursor + rawJsonMatch.index : -1;
+
+    let nextKind: 'marker' | 'raw_json' | null = null;
+    let nextPos = -1;
+
+    if (markerIdx >= 0 && (rawJsonIdx === -1 || markerIdx <= rawJsonIdx)) {
+      nextKind = 'marker';
+      nextPos = markerIdx;
+    } else if (rawJsonIdx >= 0) {
+      nextKind = 'raw_json';
+      nextPos = rawJsonIdx;
+    }
+
+    if (!nextKind || nextPos < 0) {
+      outerSegments.push(rawText.slice(cursor));
+      break;
+    }
+
+    foundAnyMarker = true;
+    if (nextPos > cursor) {
+      outerSegments.push(rawText.slice(cursor, nextPos));
+    }
+
+    const jsonStart =
+      nextKind === 'marker' ? nextPos + MULTIMEDIA_MARKER_PREFIX.length : nextPos;
+    const extracted = extractBalancedJsonObject(rawText, jsonStart);
+
+    if (extracted && extracted.complete) {
+      let parsedOk = false;
+      try {
+        const parsed = JSON.parse(extracted.jsonText) as { b?: unknown; vid?: unknown };
+        if (parsed && typeof parsed === 'object') {
+          parsedOk = true;
+          if (Array.isArray(parsed.b)) {
+            const sanitized = sanitizeArticleBlocksInternal(parsed.b, depth + 1);
+            decodedBlocks.push(...sanitized.blocks);
+            decodedVideos.push(...sanitized.videos);
+          }
+          if (Array.isArray(parsed.vid)) {
+            for (const rawVid of parsed.vid) {
+              const safeVid = sanitizeStoredVideoAttachment(rawVid);
+              if (safeVid) {
+                decodedVideos.push({
+                  ...safeVid,
+                  title: safeVid.title ? sanitizeDisplayText(safeVid.title) || undefined : undefined,
+                  caption: safeVid.caption
+                    ? sanitizeDisplayText(safeVid.caption) || undefined
+                    : undefined,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        parsedOk = false;
+      }
+
+      if (!parsedOk) {
+        const recovered = recoverFromCorruptedMultimediaPayload(extracted.jsonText, depth + 1);
+        decodedBlocks.push(...recovered.blocks);
+        decodedVideos.push(...recovered.videos);
+      }
+
+      cursor = extracted.endIdx;
+      if (rawText.startsWith(MULTIMEDIA_MARKER_SUFFIX, cursor)) {
+        cursor += MULTIMEDIA_MARKER_SUFFIX.length;
+      }
+    } else {
+      // Payload bị cắt cụt hoặc thiếu dấu `}` / `]]` -> khôi phục sạch phần còn lại và dừng quét
+      const corruptedSlice = rawText.slice(jsonStart);
+      const recovered = recoverFromCorruptedMultimediaPayload(corruptedSlice, depth + 1);
+      decodedBlocks.push(...recovered.blocks);
+      decodedVideos.push(...recovered.videos);
+      cursor = rawText.length;
+    }
+  }
+
+  const cleanedOuterText = normalizeReadableLineBreaks(
+    (foundAnyMarker
+      ? outerSegments.map((seg) => seg.replace(/^\s*\]\]\s*/, '').replace(/\s*\]\]\s*$/, ''))
+      : outerSegments
+    ).join('\n\n')
+  );
+
+  const uniqueVideos: VideoAttachment[] = [];
+  const seenVidUrls = new Set<string>();
+  for (const v of decodedVideos) {
+    if (!seenVidUrls.has(v.canonicalUrl)) {
+      seenVidUrls.add(v.canonicalUrl);
+      uniqueVideos.push(v);
+    }
+  }
+
+  const dedupedDecodedBlocks = deduplicateBlocks(decodedBlocks);
+
+  // Loại bỏ bản sao văn bản thuần bên ngoài nếu đã tồn tại trong các khối đa phương tiện đã giải mã
+  let finalBlocks = dedupedDecodedBlocks;
+  if (foundAnyMarker && cleanedOuterText && dedupedDecodedBlocks.length > 0) {
+    const decodedReadableNorm = normalizeComparableText(
+      blocksToReadablePlainText(dedupedDecodedBlocks, uniqueVideos)
+    );
+    const uniqueOuterParagraphs: ArticleBlock[] = [];
+    const outerParas = cleanedOuterText
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    for (let i = 0; i < outerParas.length; i += 1) {
+      const p = outerParas[i];
+      const pNorm = normalizeComparableText(p);
+      if (!pNorm) continue;
+      const isDuplicateOfDecoded =
+        decodedReadableNorm.includes(pNorm) ||
+        (pNorm.length >= 24 && decodedReadableNorm.startsWith(pNorm.slice(0, 24)));
+      if (!isDuplicateOfDecoded) {
+        uniqueOuterParagraphs.push({
+          id: `blk-outer-${i}-${depth}`,
+          type: 'paragraph',
+          text: p,
+        });
+      }
+    }
+
+    if (uniqueOuterParagraphs.length > 0) {
+      finalBlocks = deduplicateBlocks([...uniqueOuterParagraphs, ...dedupedDecodedBlocks]);
+    }
+  }
+
+  const finalPlainText =
+    finalBlocks.length > 0
+      ? blocksToReadablePlainText(finalBlocks, uniqueVideos)
+      : cleanedOuterText;
+
+  return {
+    plainText: normalizeReadableLineBreaks(finalPlainText),
+    blocks: finalBlocks,
+    videos: uniqueVideos,
+  };
+}
+
+export function sanitizeArticleBlocks(rawBlocks: unknown): ArticleBlock[] {
+  return sanitizeArticleBlocksInternal(rawBlocks, 0).blocks;
+}
+
+/**
+ * Làm sạch chuỗi hiển thị (tóm tắt, mô tả, chú thích, trích đoạn tìm kiếm) để tuyệt đối không bao giờ
+ * lộ mã kỹ thuật `[[LL_MULTIMEDIA_V1:...]]`, JSON thô hoặc ký tự `\n` thoát nghĩa ra giao diện.
+ */
+export function sanitizeDisplayText(raw: string | undefined | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  if (!containsMultimediaMarker(raw)) {
+    return normalizeReadableLineBreaks(raw);
+  }
+  const unwrapped = unwrapMultimediaString(raw, 0);
+  if (unwrapped.plainText) {
+    return unwrapped.plainText;
+  }
+  if (unwrapped.blocks.length > 0) {
+    return normalizeReadableLineBreaks(
+      blocksToReadablePlainText(unwrapped.blocks, unwrapped.videos)
+    );
+  }
+  return '';
 }
 
 /**
  * Chuyển văn bản thuần cũ thành danh sách khối đoạn văn để biên tập trực quan.
  */
 export function convertPlainTextToBlocks(rawText: string): ArticleBlock[] {
-  const clean = stripMultimediaMarker(rawText).trim();
+  if (!rawText) return [];
+  if (containsMultimediaMarker(rawText)) {
+    const unwrapped = unwrapMultimediaString(rawText, 0);
+    if (unwrapped.blocks.length > 0) {
+      return unwrapped.blocks;
+    }
+    rawText = unwrapped.plainText;
+  }
+  const clean = normalizeReadableLineBreaks(rawText);
   if (!clean) return [];
   const paragraphs = clean
     .split(/\n{2,}/)
@@ -623,10 +1151,7 @@ export function convertPlainTextToBlocks(rawText: string): ArticleBlock[] {
 }
 
 export function stripMultimediaMarker(rawContent: string | undefined | null): string {
-  if (!rawContent) return '';
-  const idx = rawContent.indexOf(MULTIMEDIA_MARKER_PREFIX);
-  if (idx === -1) return rawContent;
-  return rawContent.slice(0, idx).trimEnd();
+  return sanitizeDisplayText(rawContent);
 }
 
 /**
@@ -668,6 +1193,7 @@ export function blocksToReadablePlainText(
 /**
  * Đóng gói nội dung đa phương tiện (blocks + videos) tương thích 100% với trường `content` (<= 30.000 ký tự)
  * của Firestore hiện hành mà KHÔNG cần thay đổi firestore.rules.
+ * Đảm bảo tính lũy đẳng (không bao giờ lồng/mã hóa kép `LL_MULTIMEDIA_V1` khi chỉnh sửa & lưu lại nhiều lần).
  */
 export function serializeArticleContentPayload(params: {
   plainContent?: string;
@@ -676,23 +1202,54 @@ export function serializeArticleContentPayload(params: {
   maxLength?: number;
 }): string {
   const maxLength = params.maxLength ?? 29800;
-  const cleanBlocks = sanitizeArticleBlocks(params.blocks);
-  const cleanVideos = (params.videos || [])
-    .map(sanitizeStoredVideoAttachment)
-    .filter((v): v is VideoAttachment => v !== null);
+
+  // Giải mã & làm sạch trước mọi nguồn đầu vào để chống mã hóa kép tuyệt đối
+  const sanitizedFromBlocks = sanitizeArticleBlocksInternal(params.blocks, 0);
+  const unwrappedFromPlain =
+    params.plainContent && containsMultimediaMarker(params.plainContent)
+      ? unwrapMultimediaString(params.plainContent, 0)
+      : null;
+
+  const cleanBlocks =
+    sanitizedFromBlocks.blocks.length > 0
+      ? sanitizedFromBlocks.blocks
+      : unwrappedFromPlain?.blocks || [];
+
+  const mergedVideoCandidates: VideoAttachment[] = [
+    ...(params.videos || [])
+      .map(sanitizeStoredVideoAttachment)
+      .filter((v): v is VideoAttachment => v !== null),
+    ...sanitizedFromBlocks.videos,
+    ...(unwrappedFromPlain?.videos || []),
+  ];
+
+  const blockVideoUrls = new Set(
+    cleanBlocks
+      .filter((b): b is Extract<ArticleBlock, { type: 'video' }> => b.type === 'video')
+      .map((b) => b.video.canonicalUrl)
+  );
+  const cleanVideos: VideoAttachment[] = [];
+  const seenExtraVideos = new Set<string>();
+  for (const v of mergedVideoCandidates) {
+    if (blockVideoUrls.has(v.canonicalUrl) || seenExtraVideos.has(v.canonicalUrl)) continue;
+    seenExtraVideos.add(v.canonicalUrl);
+    cleanVideos.push(v);
+  }
 
   const hasRichStructure =
     cleanBlocks.some((b) => b.type !== 'paragraph') ||
     cleanBlocks.some((b) => b.type === 'paragraph' && /(\*\*|\*|\[.+\]\(.+\))/.test(b.text)) ||
     cleanVideos.length > 0;
 
-  const fallbackPlain = stripMultimediaMarker(params.plainContent || '').trim();
+  const fallbackPlain = sanitizeDisplayText(params.plainContent || '');
   const readable =
     cleanBlocks.length > 0
       ? blocksToReadablePlainText(cleanBlocks, cleanVideos)
       : fallbackPlain;
 
-  if (!hasRichStructure && cleanBlocks.length <= 1) {
+  // Bài viết chỉ có văn bản thuần (1 hoặc nhiều đoạn văn, không ảnh/video/định dạng đặc biệt):
+  // lưu nguyên dạng văn bản thuần sạch đẹp, không cần thẻ đóng gói kỹ thuật.
+  if (!hasRichStructure) {
     return (readable || fallbackPlain).slice(0, maxLength);
   }
 
@@ -716,7 +1273,8 @@ export function serializeArticleContentPayload(params: {
 
 /**
  * Đọc lại bài viết đa phương tiện (hỗ trợ đồng thời: bài viết cũ chỉ có text/videoUrl,
- * bài viết có blocks/videos trực tiếp từ publicContent, và bài viết được đóng gói trong Firestore `content`).
+ * bài viết có blocks/videos trực tiếp từ publicContent, bài viết đóng gói trong Firestore `content`,
+ * và tự động khôi phục các bài viết từng bị mã hóa kép hoặc cắt cụt JSON).
  */
 export function parseArticleContentPayload(params: {
   content?: string | null;
@@ -726,33 +1284,33 @@ export function parseArticleContentPayload(params: {
   videoUrl?: string;
 }): ParsedArticlePayload {
   const rawContent = params.content || '';
-  let decodedBlocks: ArticleBlock[] = sanitizeArticleBlocks(params.blocks);
-  let decodedVideos: VideoAttachment[] = (params.videos || [])
-    .map(sanitizeStoredVideoAttachment)
-    .filter((v): v is VideoAttachment => v !== null);
+  const sanitizedFromInputBlocks = sanitizeArticleBlocksInternal(params.blocks, 0);
+  const unwrappedFromContent = unwrapMultimediaString(rawContent, 0);
 
-  let plainText = rawContent;
-  const markerIdx = rawContent.indexOf(MULTIMEDIA_MARKER_PREFIX);
+  const decodedBlocks: ArticleBlock[] =
+    sanitizedFromInputBlocks.blocks.length > 0
+      ? sanitizedFromInputBlocks.blocks
+      : unwrappedFromContent.blocks;
 
-  if (markerIdx >= 0) {
-    plainText = rawContent.slice(0, markerIdx).trim();
-    const jsonStart = markerIdx + MULTIMEDIA_MARKER_PREFIX.length;
-    const jsonEnd = rawContent.lastIndexOf(MULTIMEDIA_MARKER_SUFFIX);
-    if (jsonEnd > jsonStart) {
-      const jsonStr = rawContent.slice(jsonStart, jsonEnd);
-      try {
-        const parsed = JSON.parse(jsonStr) as { b?: unknown; vid?: unknown };
-        if (decodedBlocks.length === 0 && Array.isArray(parsed.b)) {
-          decodedBlocks = sanitizeArticleBlocks(parsed.b);
-        }
-        if (decodedVideos.length === 0 && Array.isArray(parsed.vid)) {
-          decodedVideos = parsed.vid
-            .map(sanitizeStoredVideoAttachment)
-            .filter((v): v is VideoAttachment => v !== null);
-        }
-      } catch {
-        // Giữ nguyên plainText nếu marker bị cắt hoặc không hợp lệ
-      }
+  const contentBlockVideos = unwrappedFromContent.blocks
+    .filter((b): b is Extract<ArticleBlock, { type: 'video' }> => b.type === 'video')
+    .map((b) => b.video);
+
+  const candidateVideos: VideoAttachment[] = [
+    ...(params.videos || [])
+      .map(sanitizeStoredVideoAttachment)
+      .filter((v): v is VideoAttachment => v !== null),
+    ...sanitizedFromInputBlocks.videos,
+    ...unwrappedFromContent.videos,
+    ...contentBlockVideos,
+  ];
+
+  const seenVideoUrls = new Set<string>();
+  let decodedVideos: VideoAttachment[] = [];
+  for (const v of candidateVideos) {
+    if (!seenVideoUrls.has(v.canonicalUrl)) {
+      seenVideoUrls.add(v.canonicalUrl);
+      decodedVideos.push(v);
     }
   }
 
@@ -774,6 +1332,11 @@ export function parseArticleContentPayload(params: {
       }
     }
   }
+
+  const plainText =
+    decodedBlocks.length > 0
+      ? normalizeReadableLineBreaks(blocksToReadablePlainText(decodedBlocks, decodedVideos))
+      : unwrappedFromContent.plainText;
 
   return {
     plainText: plainText.trim(),
@@ -813,7 +1376,7 @@ export function getAllVideosFromArticle(params: {
 }
 
 /**
- * Trích xuất văn bản thuần sạch sẽ phục vụ tìm kiếm tiếng Việt & trích đoạn (loại bỏ marker nội bộ).
+ * Trích xuất văn bản thuần sạch sẽ phục vụ tìm kiếm tiếng Việt & trích đoạn (loại bỏ hoàn toàn marker nội bộ).
  */
 export function extractPlainTextFromArticle(params: {
   content?: string | null;
@@ -822,14 +1385,16 @@ export function extractPlainTextFromArticle(params: {
 }): string {
   const parsed = parseArticleContentPayload(params);
   if (parsed.blocks.length > 0) {
-    const fromBlocks = blocksToReadablePlainText(parsed.blocks, parsed.videos);
+    const fromBlocks = normalizeReadableLineBreaks(
+      blocksToReadablePlainText(parsed.blocks, parsed.videos)
+    );
     if (fromBlocks) return fromBlocks;
   }
   const videoTexts = parsed.videos
     .map((v) => [v.title, v.caption, v.platformLabel].filter(Boolean).join(' '))
     .filter(Boolean)
     .join(' ');
-  return [parsed.plainText, videoTexts].filter(Boolean).join(' ').trim();
+  return normalizeReadableLineBreaks([parsed.plainText, videoTexts].filter(Boolean).join(' '));
 }
 
 /**

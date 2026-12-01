@@ -11,7 +11,7 @@ import {
   getCanonicalActivityCategoryLabel,
   normalizeActivityCategorySlug,
 } from './activityCategoryHelpers';
-import { extractPlainTextFromArticle } from './videoHelpers';
+import { extractPlainTextFromArticle, sanitizeDisplayText } from './videoHelpers';
 
 export type SearchResultType = 'news' | 'activities' | 'gallery' | 'documents';
 
@@ -169,8 +169,8 @@ function buildMatchedExcerpt(
   longContent: string | undefined,
   normalizedQuery: string
 ): string {
-  const cleanPrimary = (primaryDesc || '').trim();
-  const cleanLong = (longContent || '').trim();
+  const cleanPrimary = sanitizeDisplayText(primaryDesc || '');
+  const cleanLong = sanitizeDisplayText(longContent || '');
 
   if (cleanPrimary && normalizeVietnameseText(cleanPrimary).includes(normalizedQuery)) {
     return cleanPrimary.length > 220 ? `${cleanPrimary.slice(0, 217)}...` : cleanPrimary;
@@ -241,11 +241,12 @@ export function searchPublicSiteContent(
         videos: item.videos,
       });
 
+      const cleanSummary = sanitizeDisplayText(item.summary);
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: item.title, weight: 30 },
         { text: item.categoryLabel, weight: 18 },
         { text: NEWS_CATEGORY_KEYWORDS[item.category] || item.category, weight: 12 },
-        { text: item.summary, weight: 16 },
+        { text: cleanSummary, weight: 16 },
         { text: searchableBody, weight: 10 },
         { text: item.author, weight: 14 },
         { text: item.sourceName, weight: 12 },
@@ -259,7 +260,7 @@ export function searchPublicSiteContent(
           type: 'news',
           id: item.id,
           title: item.title,
-          description: buildMatchedExcerpt(item.summary, searchableBody, normalizedQuery),
+          description: buildMatchedExcerpt(cleanSummary, searchableBody, normalizedQuery),
           categoryLabel: item.categoryLabel || 'Tin Tức',
           date: item.date || '',
           imageUrl: item.imageUrl || undefined,
@@ -285,12 +286,13 @@ export function searchPublicSiteContent(
         blocks: item.blocks,
         videos: item.videos,
       });
+      const cleanDescription = sanitizeDisplayText(item.description);
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: item.title, weight: 30 },
         { text: resolvedCatLabel, weight: 20 },
         { text: ACTIVITY_CATEGORY_KEYWORDS[normalizedCategory] || normalizedCategory, weight: 14 },
         { text: 'hoạt động giáo dục', weight: 6 },
-        { text: item.description, weight: 16 },
+        { text: cleanDescription, weight: 16 },
         { text: searchableBody, weight: 10 },
         { text: item.date, weight: 4 },
       ]);
@@ -302,7 +304,7 @@ export function searchPublicSiteContent(
           type: 'activities',
           id: item.id,
           title: item.title,
-          description: buildMatchedExcerpt(item.description, searchableBody, normalizedQuery),
+          description: buildMatchedExcerpt(cleanDescription, searchableBody, normalizedQuery),
           categoryLabel: resolvedCatLabel,
           date: item.date || '',
           imageUrl: item.imageUrl || undefined,

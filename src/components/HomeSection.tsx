@@ -18,7 +18,13 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { SiteContent, EditableCardPayload, NavSection, NewsItem, ActivityItem } from '../types';
-import { parseYouTubeUrl } from '../mediaHelpers';
+import {
+  containsMultimediaMarker,
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  sanitizeDisplayText,
+} from '../videoHelpers';
+import { RichArticleRenderer } from './RichArticleRenderer';
 import {
   getCanonicalActivityCategoryLabel,
   normalizeActivityCategorySlug,
@@ -123,7 +129,11 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     itemId: currentFeatured.id,
                     title: currentFeatured.title,
                     subtitle: currentFeatured.categoryLabel,
-                    content: currentFeatured.content || currentFeatured.summary,
+                    content: extractPlainTextFromArticle({
+                      content: currentFeatured.content || currentFeatured.summary,
+                      blocks: currentFeatured.blocks,
+                      videos: currentFeatured.videos,
+                    }),
                     imageUrl: currentFeatured.imageUrl,
                     category: currentFeatured.category,
                     isFeatured: currentFeatured.isFeatured,
@@ -181,7 +191,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                   {currentFeatured.title}
                 </h3>
                 <p className="text-xs text-slate-600 line-clamp-2 sm:line-clamp-1 leading-relaxed">
-                  {currentFeatured.summary}
+                  {sanitizeDisplayText(currentFeatured.summary)}
                 </p>
               </div>
             </div>
@@ -354,7 +364,11 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         itemId: news.id,
                         title: news.title,
                         subtitle: news.categoryLabel,
-                        content: news.content || news.summary,
+                        content: extractPlainTextFromArticle({
+                          content: news.content || news.summary,
+                          blocks: news.blocks,
+                          videos: news.videos,
+                        }),
                         imageUrl: news.imageUrl,
                         category: news.category,
                         isFeatured: news.isFeatured,
@@ -419,7 +433,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     {news.title}
                   </h3>
                   <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
-                    {news.summary}
+                    {sanitizeDisplayText(news.summary)}
                   </p>
                 </div>
 
@@ -515,7 +529,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         itemId: act.id,
                         title: act.title,
                         subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
-                        content: act.description,
+                        content: sanitizeDisplayText(act.description),
                         imageUrl: act.imageUrl,
                         category: normalizedCat,
                         highlight: act.highlight,
@@ -559,7 +573,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     {act.title}
                   </h4>
                   <p className="text-xs text-emerald-100/80 mt-1 line-clamp-3 leading-relaxed">
-                    {act.description}
+                    {sanitizeDisplayText(act.description)}
                   </p>
                 </div>
               </div>
@@ -754,48 +768,66 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                 {selectedActivity.title}
               </h2>
 
-              <div className="bg-emerald-50/80 border-l-4 border-emerald-600 p-4 sm:p-5 rounded-r-2xl space-y-1">
-                <div className="text-[11px] uppercase font-black text-emerald-800 tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Nội dung & Mục tiêu hoạt động</span>
-                </div>
-                <p className="text-sm font-semibold text-slate-700 leading-relaxed">
-                  {selectedActivity.description}
-                </p>
-              </div>
-
-              {selectedActivity.content && selectedActivity.content !== selectedActivity.description && (
-                <div className="text-sm text-slate-800 leading-relaxed space-y-3 whitespace-pre-line pt-1">
-                  {selectedActivity.content}
-                </div>
-              )}
-
-              {selectedActivity.images && selectedActivity.images.length > 0 && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
-                  {selectedActivity.images.map((imgUrl, idx) => (
-                    <img
-                      key={`${imgUrl}-${idx}`}
-                      src={imgUrl}
-                      alt={`${selectedActivity.title} - Ảnh ${idx + 1}`}
-                      className="w-full h-28 object-cover rounded-xl border border-slate-200"
-                    />
-                  ))}
-                </div>
-              )}
-
               {(() => {
-                const yt = parseYouTubeUrl(selectedActivity.videoUrl);
-                if (!yt.valid || !yt.embedUrl) return null;
+                const cleanActivityDesc = sanitizeDisplayText(selectedActivity.description);
+                const activityVideos = getAllVideosFromArticle({
+                  content: selectedActivity.content,
+                  blocks: selectedActivity.blocks,
+                  videos: selectedActivity.videos,
+                  legacyVideoUrl: selectedActivity.videoUrl,
+                });
+                const rawActivityBody =
+                  selectedActivity.content ||
+                  (containsMultimediaMarker(selectedActivity.description)
+                    ? selectedActivity.description
+                    : '');
+                const hasStructuredBody =
+                  Boolean(
+                    rawActivityBody &&
+                      (containsMultimediaMarker(rawActivityBody) ||
+                        sanitizeDisplayText(rawActivityBody) !== cleanActivityDesc)
+                  ) ||
+                  Boolean(selectedActivity.blocks && selectedActivity.blocks.length > 0) ||
+                  activityVideos.length > 0;
+
                 return (
-                  <div className="aspect-video w-full rounded-2xl overflow-hidden border border-slate-200 bg-black">
-                    <iframe
-                      src={yt.embedUrl}
-                      title={selectedActivity.title}
-                      className="w-full h-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  </div>
+                  <>
+                    {cleanActivityDesc && (
+                      <div className="bg-emerald-50/80 border-l-4 border-emerald-600 p-4 sm:p-5 rounded-r-2xl space-y-1">
+                        <div className="text-[11px] uppercase font-black text-emerald-800 tracking-wider flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Nội dung & Mục tiêu hoạt động</span>
+                        </div>
+                        <p className="text-sm font-semibold text-slate-700 leading-relaxed whitespace-pre-line">
+                          {cleanActivityDesc}
+                        </p>
+                      </div>
+                    )}
+
+                    {hasStructuredBody && (
+                      <div className="pt-1">
+                        <RichArticleRenderer
+                          content={rawActivityBody}
+                          blocks={selectedActivity.blocks}
+                          videos={selectedActivity.videos}
+                          legacyVideoUrl={selectedActivity.videoUrl}
+                        />
+                      </div>
+                    )}
+
+                    {selectedActivity.images && selectedActivity.images.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                        {selectedActivity.images.map((imgUrl, idx) => (
+                          <img
+                            key={`${imgUrl}-${idx}`}
+                            src={imgUrl}
+                            alt={`${selectedActivity.title} - Ảnh ${idx + 1}`}
+                            className="w-full h-28 object-cover rounded-xl border border-slate-200"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
                 );
               })()}
 
@@ -830,7 +862,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         itemId: act.id,
                         title: act.title,
                         subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
-                        content: act.description,
+                        content: sanitizeDisplayText(act.description),
                         imageUrl: act.imageUrl,
                         category: normalizedCat,
                         highlight: act.highlight,
