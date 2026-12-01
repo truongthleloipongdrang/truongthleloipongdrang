@@ -45,6 +45,7 @@ import {
 import { updatePageSeo, updateArticleSeo } from './seo';
 import {
   buildNewsSharePayload,
+  loadShareManifest,
   parseDeepLinkFromLocation,
   ParsedDeepLinkTarget,
   ShareableArticlePayload,
@@ -869,6 +870,11 @@ export default function App() {
     void syncAdmissionsWithFirestore(false).catch(() => {});
     void syncFeedbackWithFirestore(false).catch(() => {});
   }, [isAdmin, isPreviewMode]);
+
+  // Nạp bảng ánh xạ trang chia sẻ tĩnh Open Graph (share-manifest.json) để nút Chia sẻ tự dùng URL ảnh riêng cho Zalo/Facebook
+  useEffect(() => {
+    void loadShareManifest();
+  }, []);
 
   // SEO update on navigation or active shared/viewed article
   useEffect(() => {
