@@ -3,7 +3,7 @@ import {
   CANONICAL_ACTIVITY_CATEGORIES,
   getCanonicalActivityCategoryLabel,
   type CanonicalActivityCategoryDef,
-} from './activityCategoryHelpers';
+} from './activityCategoryConstants';
 
 export type ActivityCategoryDef = CanonicalActivityCategoryDef;
 

@@ -50,6 +50,9 @@ const SECTION_SEO_TITLES: Record<NavSection, { title: string; desc: string }> = 
   },
 };
 
+const DEFAULT_OG_IMAGE =
+  'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=1200&q=80';
+
 function setMetaContent(selector: string, content: string) {
   const el = document.querySelector(selector);
   if (el) {
@@ -62,16 +65,58 @@ export function updatePageSeo(section: NavSection) {
   document.title = seoInfo.title;
 
   setMetaContent('meta[name="description"]', seoInfo.desc);
+  setMetaContent('meta[property="og:type"]', 'website');
   setMetaContent('meta[property="og:site_name"]', SITE_NAME);
   setMetaContent('meta[property="og:title"]', seoInfo.title);
   setMetaContent('meta[property="og:description"]', seoInfo.desc);
   setMetaContent('meta[property="og:url"]', CANONICAL_BASE_URL);
+  setMetaContent('meta[property="og:image"]', DEFAULT_OG_IMAGE);
   setMetaContent('meta[name="twitter:title"]', seoInfo.title);
   setMetaContent('meta[name="twitter:description"]', seoInfo.desc);
   setMetaContent('meta[name="twitter:url"]', CANONICAL_BASE_URL);
+  setMetaContent('meta[name="twitter:image"]', DEFAULT_OG_IMAGE);
 
   const canonical = document.querySelector('link[rel="canonical"]');
   if (canonical) {
     canonical.setAttribute('href', CANONICAL_BASE_URL);
+  }
+}
+
+export function updateArticleSeo(
+  article: {
+    title: string;
+    description: string;
+    imageUrl?: string;
+    url: string;
+  } | null,
+  fallbackSection: NavSection
+) {
+  if (!article) {
+    updatePageSeo(fallbackSection);
+    return;
+  }
+
+  const fullTitle = `${article.title} | ${SITE_NAME}`;
+  const cleanDesc = article.description || SECTION_SEO_TITLES[fallbackSection]?.desc || SECTION_SEO_TITLES.home.desc;
+  const image = article.imageUrl && /^https:\/\//i.test(article.imageUrl)
+    ? article.imageUrl
+    : DEFAULT_OG_IMAGE;
+
+  document.title = fullTitle;
+  setMetaContent('meta[name="description"]', cleanDesc);
+  setMetaContent('meta[property="og:type"]', 'article');
+  setMetaContent('meta[property="og:site_name"]', SITE_NAME);
+  setMetaContent('meta[property="og:title"]', fullTitle);
+  setMetaContent('meta[property="og:description"]', cleanDesc);
+  setMetaContent('meta[property="og:url"]', article.url);
+  setMetaContent('meta[property="og:image"]', image);
+  setMetaContent('meta[name="twitter:title"]', fullTitle);
+  setMetaContent('meta[name="twitter:description"]', cleanDesc);
+  setMetaContent('meta[name="twitter:url"]', article.url);
+  setMetaContent('meta[name="twitter:image"]', image);
+
+  const canonical = document.querySelector('link[rel="canonical"]');
+  if (canonical) {
+    canonical.setAttribute('href', article.url);
   }
 }

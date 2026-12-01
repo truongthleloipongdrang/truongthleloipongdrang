@@ -11,10 +11,16 @@ import {
   Play,
   Video as VideoIcon,
   Film,
+  Share2,
 } from 'lucide-react';
 import { GalleryAlbum, GalleryAlbumPhoto, GalleryItem, EditableCardPayload, VideoAttachment } from '../types';
 import { matchesVietnameseSearch, resolveGalleryCategoryLabel } from '../searchUtils';
 import { buildVideoAttachmentFromUrl, sanitizeStoredVideoAttachment } from '../videoHelpers';
+import {
+  buildGalleryAlbumSharePayload,
+  buildGalleryPhotoSharePayload,
+  ShareableArticlePayload,
+} from '../shareHelpers';
 import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
 
 interface GallerySectionProps {
@@ -26,6 +32,8 @@ interface GallerySectionProps {
   initialLightboxItemId?: string | null;
   initialAlbumId?: string | null;
   onClearInitialGalleryTarget?: () => void;
+  onShareArticle?: (payload: ShareableArticlePayload) => void;
+  onActiveArticleChange?: (payload: ShareableArticlePayload | null) => void;
 }
 
 type MediaFilterTab = 'all' | 'image' | 'video' | 'album';
@@ -59,6 +67,8 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
   initialLightboxItemId = null,
   initialAlbumId = null,
   onClearInitialGalleryTarget,
+  onShareArticle,
+  onActiveArticleChange,
 }) => {
   const [mediaFilter, setMediaFilter] = useState<MediaFilterTab>('all');
   const [filter, setFilter] = useState<string>('all');
@@ -69,22 +79,44 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
     photoIndex: number;
   } | null>(null);
 
+  const openLightbox = (item: GalleryItem) => {
+    setLightboxItem(item);
+    const payload = buildGalleryPhotoSharePayload(item);
+    if (payload) onActiveArticleChange?.(payload);
+  };
+
+  const closeLightbox = () => {
+    setLightboxItem(null);
+    onActiveArticleChange?.(null);
+  };
+
+  const openAlbumViewer = (album: GalleryAlbum, photoIndex = 0) => {
+    setSelectedAlbum({ album, photoIndex });
+    const payload = buildGalleryAlbumSharePayload(album);
+    if (payload) onActiveArticleChange?.(payload);
+  };
+
+  const closeAlbumViewer = () => {
+    setSelectedAlbum(null);
+    onActiveArticleChange?.(null);
+  };
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setLightboxItem(null);
-        setSelectedAlbum(null);
+        if (lightboxItem) closeLightbox();
+        if (selectedAlbum) closeAlbumViewer();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [lightboxItem, selectedAlbum]);
 
   useEffect(() => {
     if (initialLightboxItemId) {
       const targetPhoto = gallery.find((g) => g.id === initialLightboxItemId);
       if (targetPhoto) {
-        setLightboxItem(targetPhoto);
+        openLightbox(targetPhoto);
         onClearInitialGalleryTarget?.();
       }
       return;
@@ -92,7 +124,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
     if (initialAlbumId) {
       const targetAlbum = galleryAlbums.find((a) => a.id === initialAlbumId);
       if (targetAlbum) {
-        setSelectedAlbum({ album: targetAlbum, photoIndex: 0 });
+        openAlbumViewer(targetAlbum, 0);
         onClearInitialGalleryTarget?.();
       }
     }
@@ -313,7 +345,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
               return (
                 <div
                   key={album.id}
-                  onClick={() => setSelectedAlbum({ album, photoIndex: 0 })}
+                  onClick={() => openAlbumViewer(album, 0)}
                   className="group bg-white border border-slate-200 hover:border-emerald-400 rounded-2xl overflow-hidden shadow-xs hover:shadow-xl transition-all cursor-pointer flex flex-col justify-between"
                 >
                   <div className="h-56 overflow-hidden relative bg-slate-100">
@@ -354,6 +386,24 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                       <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
                         {album.description}
                       </p>
+                    )}
+                    {onShareArticle && buildGalleryAlbumSharePayload(album) && (
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const payload = buildGalleryAlbumSharePayload(album);
+                            if (payload) onShareArticle(payload);
+                          }}
+                          title="Chia sẻ album này"
+                          aria-label={`Chia sẻ album ${album.title}`}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          <span>Chia sẻ</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -434,7 +484,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     )}
 
                     <div
-                      onClick={() => setLightboxItem(item)}
+                      onClick={() => openLightbox(item)}
                       className="h-60 overflow-hidden relative cursor-pointer bg-slate-900"
                     >
                       <img
@@ -468,7 +518,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     </div>
 
                     <div
-                      onClick={() => setLightboxItem(item)}
+                      onClick={() => openLightbox(item)}
                       className="p-4 space-y-1.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -483,6 +533,24 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                       <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
                         {item.caption}
                       </p>
+                      {onShareArticle && buildGalleryPhotoSharePayload(item) && (
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const payload = buildGalleryPhotoSharePayload(item);
+                              if (payload) onShareArticle(payload);
+                            }}
+                            title="Chia sẻ hình ảnh / video này"
+                            aria-label={`Chia sẻ ${item.title}`}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                          >
+                            <Share2 className="w-3 h-3" />
+                            <span>Chia sẻ</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -495,7 +563,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
       {/* 4. Lightbox / Video Player Modal for Standalone Photo or Video */}
       {lightboxItem && (
         <div
-          onClick={() => setLightboxItem(null)}
+          onClick={closeLightbox}
           className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in"
         >
           <div
@@ -519,7 +587,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
 
               <button
                 type="button"
-                onClick={() => setLightboxItem(null)}
+                onClick={closeLightbox}
                 aria-label="Đóng trình xem"
                 className="absolute top-3 right-3 z-20 bg-slate-900/85 hover:bg-slate-900 text-white p-2 rounded-full cursor-pointer shadow-lg"
               >
@@ -532,7 +600,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     type="button"
                     aria-label="Mục trước"
                     onClick={() =>
-                      setLightboxItem(
+                      openLightbox(
                         filteredPhotosAndVideos[
                           (currentLightboxIndex - 1 + filteredPhotosAndVideos.length) %
                             filteredPhotosAndVideos.length
@@ -547,7 +615,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     type="button"
                     aria-label="Mục tiếp theo"
                     onClick={() =>
-                      setLightboxItem(
+                      openLightbox(
                         filteredPhotosAndVideos[
                           (currentLightboxIndex + 1) % filteredPhotosAndVideos.length
                         ]
@@ -562,12 +630,29 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 overflow-y-auto">
-              <h3 className="text-lg font-bold text-slate-900">{lightboxItem.title}</h3>
-              {lightboxItem.caption && (
-                <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
-                  {lightboxItem.caption}
-                </p>
-              )}
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold text-slate-900">{lightboxItem.title}</h3>
+                  {lightboxItem.caption && (
+                    <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                      {lightboxItem.caption}
+                    </p>
+                  )}
+                </div>
+                {onShareArticle && buildGalleryPhotoSharePayload(lightboxItem) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildGalleryPhotoSharePayload(lightboxItem);
+                      if (payload) onShareArticle(payload);
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold px-3.5 py-2 rounded-xl text-xs transition-colors shadow-xs shrink-0 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Chia sẻ bài viết</span>
+                  </button>
+                )}
+              </div>
               <div className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-400 flex flex-wrap justify-between gap-2">
                 <span>Trường Tiểu Học Lê Lợi - Xã Pơng Drang, Đắk Lắk</span>
                 <span>Thời gian: {lightboxItem.date}</span>
@@ -580,7 +665,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
       {/* 5. Mixed Photo & Video Album Viewer Modal */}
       {selectedAlbum && (
         <div
-          onClick={() => setSelectedAlbum(null)}
+          onClick={closeAlbumViewer}
           className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in"
         >
           <div
@@ -609,7 +694,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => setSelectedAlbum(null)}
+                      onClick={closeAlbumViewer}
                       aria-label="Đóng album"
                       className="absolute top-3 right-3 z-20 bg-slate-900/80 hover:bg-slate-900 text-white p-2 rounded-full cursor-pointer"
                     >
@@ -651,7 +736,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
 
                   <div className="p-5 overflow-y-auto space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <span className="text-[11px] font-bold text-emerald-700 uppercase">
                           {resolveGalleryCategoryLabel(selectedAlbum.album.category)} •{' '}
                           {selectedAlbum.album.date}
@@ -660,10 +745,25 @@ export const GallerySection: React.FC<GallerySectionProps> = ({
                           {selectedAlbum.album.title}
                         </h3>
                       </div>
-                      <span className="text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-full">
-                        {currentVideo ? 'Video' : 'Ảnh'} {selectedAlbum.photoIndex + 1} /{' '}
-                        {Math.max(1, items.length)}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {onShareArticle && buildGalleryAlbumSharePayload(selectedAlbum.album) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const payload = buildGalleryAlbumSharePayload(selectedAlbum.album);
+                              if (payload) onShareArticle(payload);
+                            }}
+                            className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold px-3.5 py-1.5 rounded-xl text-xs transition-colors shadow-xs cursor-pointer"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Chia sẻ bài viết</span>
+                          </button>
+                        )}
+                        <span className="text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-full">
+                          {currentVideo ? 'Video' : 'Ảnh'} {selectedAlbum.photoIndex + 1} /{' '}
+                          {Math.max(1, items.length)}
+                        </span>
+                      </div>
                     </div>
 
                     {(current?.title || current?.caption || selectedAlbum.album.description) && (

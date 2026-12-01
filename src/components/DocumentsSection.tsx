@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Plus,
   X,
+  Share2,
 } from 'lucide-react';
 import {
   DocumentItem,
@@ -20,6 +21,7 @@ import {
 } from '../types';
 import { validateDocumentUrl } from '../urlValidation';
 import { matchesVietnameseSearch } from '../searchUtils';
+import { buildDocumentSharePayload, ShareableArticlePayload } from '../shareHelpers';
 
 interface DocumentsSectionProps {
   documents: DocumentItem[];
@@ -33,6 +35,8 @@ interface DocumentsSectionProps {
   initialSearchQuery?: string;
   highlightedDocId?: string | null;
   onClearDocumentFocus?: () => void;
+  onShareArticle?: (payload: ShareableArticlePayload) => void;
+  onActiveArticleChange?: (payload: ShareableArticlePayload | null) => void;
 }
 
 export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
@@ -47,17 +51,37 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
   initialSearchQuery = '',
   highlightedDocId = null,
   onClearDocumentFocus,
+  onShareArticle,
+  onActiveArticleChange,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+  const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null);
   const [noticeToast, setNoticeToast] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
 
+  const openDocumentDetail = (doc: DocumentItem) => {
+    setSelectedDoc(doc);
+    const payload = buildDocumentSharePayload(doc);
+    if (payload) onActiveArticleChange?.(payload);
+  };
+
+  const closeDocumentDetail = () => {
+    setSelectedDoc(null);
+    onActiveArticleChange?.(null);
+  };
+
   useEffect(() => {
     if (highlightedDocId) {
       setSelectedCategory('all');
+      const foundDoc = documents.find(
+        (d) => d.id === highlightedDocId && d.status !== 'draft'
+      );
+      if (foundDoc) {
+        openDocumentDetail(foundDoc);
+      }
       if (initialSearchQuery) {
         setSearchQuery(initialSearchQuery);
       }
@@ -70,7 +94,7 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [highlightedDocId, initialSearchQuery]);
+  }, [highlightedDocId, initialSearchQuery, documents]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setNoticeToast({ type, text });
@@ -362,7 +386,10 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
                     <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
                       {docItem.categoryLabel}
                     </span>
-                    <h3 className="text-sm font-extrabold text-slate-900 mt-1 line-clamp-2 leading-snug group-hover:text-emerald-800 transition-colors">
+                    <h3
+                      onClick={() => openDocumentDetail(docItem)}
+                      className="text-sm font-extrabold text-slate-900 mt-1 line-clamp-2 leading-snug group-hover:text-emerald-800 transition-colors cursor-pointer"
+                    >
                       {docItem.title}
                     </h3>
                   </div>
@@ -404,10 +431,28 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-emerald-700">
-                    {docItem.downloadCount} lượt mở
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      {docItem.downloadCount} lượt mở
+                    </span>
+                    {onShareArticle && buildDocumentSharePayload(docItem) && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const payload = buildDocumentSharePayload(docItem);
+                          if (payload) onShareArticle(payload);
+                        }}
+                        title="Chia sẻ tài liệu công khai này"
+                        aria-label={`Chia sẻ ${docItem.title}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3 h-3" />
+                        <span>Chia sẻ</span>
+                      </button>
+                    )}
+                  </div>
 
                   {!hasValidRealUrl ? (
                     <button
@@ -447,6 +492,132 @@ export const DocumentsSection: React.FC<DocumentsSectionProps> = ({
         })}
       </div>
       )}
+
+      {/* Public Document Detail Modal (hỗ trợ mở trực tiếp qua liên kết chia sẻ) */}
+      {selectedDoc && (() => {
+        const modalUrlCheck = validateDocumentUrl(selectedDoc.downloadUrl);
+        const modalHasRealUrl = modalUrlCheck.valid && Boolean(modalUrlCheck.normalizedUrl);
+        return (
+          <div
+            onClick={closeDocumentDetail}
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl shadow-2xl border border-emerald-200 max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              <div className="bg-gradient-to-r from-emerald-800 to-emerald-700 text-white px-6 py-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                      {selectedDoc.categoryLabel}
+                    </span>
+                    <h3 className="text-base font-black leading-snug truncate">
+                      Chi Tiết Tài Liệu Công Khai
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeDocumentDetail}
+                  aria-label="Đóng chi tiết tài liệu"
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-4">
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug">
+                  {selectedDoc.title}
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                  <span className="inline-flex items-center bg-slate-100 px-2.5 py-1 rounded-lg font-bold text-slate-800">
+                    <FileType className="w-3.5 h-3.5 mr-1 text-emerald-700" />
+                    {selectedDoc.fileType}
+                  </span>
+                  <span className="bg-slate-100 px-2.5 py-1 rounded-lg font-semibold">
+                    {selectedDoc.fileSize}
+                  </span>
+                  <span className="inline-flex items-center bg-emerald-50 text-emerald-800 px-2.5 py-1 rounded-lg font-semibold">
+                    <Calendar className="w-3.5 h-3.5 mr-1" />
+                    {selectedDoc.uploadDate}
+                  </span>
+                  <span className="inline-flex items-center bg-slate-100 px-2.5 py-1 rounded-lg font-semibold">
+                    <UserCheck className="w-3.5 h-3.5 mr-1 text-emerald-700" />
+                    {selectedDoc.uploaderName}
+                  </span>
+                </div>
+
+                <div className="bg-emerald-50/70 border-l-4 border-emerald-600 p-4 rounded-r-2xl text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                  {selectedDoc.description}
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border-t border-slate-100 px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onShareArticle && buildDocumentSharePayload(selectedDoc) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const payload = buildDocumentSharePayload(selectedDoc);
+                        if (payload) onShareArticle(payload);
+                      }}
+                      className="inline-flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-extrabold px-3.5 py-2 rounded-xl text-xs transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Chia sẻ bài viết</span>
+                    </button>
+                  )}
+
+                  {!modalHasRealUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => handleUnavailableClick(modalUrlCheck.error)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200 cursor-not-allowed"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Chưa có tệp đính kèm</span>
+                    </button>
+                  ) : canAccessDownloads ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenValidDocument(selectedDoc, modalUrlCheck.normalizedUrl!)
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Mở / Tải Tài Liệu</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenMemberLogin}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 cursor-pointer"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Đăng nhập Google để tải</span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={closeDocumentDetail}
+                  className="bg-slate-800 hover:bg-slate-900 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

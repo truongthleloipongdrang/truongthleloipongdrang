@@ -42,7 +42,13 @@ import {
   fetchRemoteSiteContent,
   confirmRemotePublished,
 } from './siteContentSync';
-import { updatePageSeo } from './seo';
+import { updatePageSeo, updateArticleSeo } from './seo';
+import {
+  buildNewsSharePayload,
+  parseDeepLinkFromLocation,
+  ParsedDeepLinkTarget,
+  ShareableArticlePayload,
+} from './shareHelpers';
 
 // Components
 import { Navbar } from './components/Navbar';
@@ -81,6 +87,7 @@ import type { InitialEditorialEditTarget } from './components/AdminEditorialCont
 import { MemberLoginModal } from './components/MemberLoginModal';
 import { AdmissionsSummaryModal } from './components/AdmissionsSummaryModal';
 import { TeacherContentModal } from './components/TeacherContentModal';
+import { ShareArticleModal } from './components/ShareArticleModal';
 import {
   GranularPublicBundle,
   MainSectionScopeKey,
@@ -321,7 +328,10 @@ function buildPreviewMultimediaShowcaseNews(): NewsItem {
 }
 
 export default function App() {
-  const [currentSection, setCurrentSection] = useState<NavSection>('home');
+  const [currentSection, setCurrentSection] = useState<NavSection>(() => {
+    const initialDeepLink = parseDeepLinkFromLocation();
+    return initialDeepLink ? initialDeepLink.section : 'home';
+  });
   const [content, setContent] = useState<SiteContent>(() => {
     const initial = loadSiteContent();
     // Trong Google AI Studio Preview ONLY: chèn 1 bài mẫu đa phương tiện sạch (văn bản + ảnh + YouTube)
@@ -336,6 +346,12 @@ export default function App() {
     return { ...initial, news: newsWithPreviewShowcase, students: [] };
   });
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareableArticlePayload | null>(null);
+  const [activeArticleSeo, setActiveArticleSeo] = useState<ShareableArticlePayload | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<ParsedDeepLinkTarget | null>(() =>
+    parseDeepLinkFromLocation()
+  );
+  const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [pendingActivityId, setPendingActivityId] = useState<string | null>(null);
   const [pendingGalleryPhotoId, setPendingGalleryPhotoId] = useState<string | null>(null);
@@ -419,6 +435,9 @@ export default function App() {
   const [publicSyncStatus, setPublicSyncStatus] = useState<DataSyncStatus>(() =>
     !isTrustedPreviewEnvironment() && isFirebaseConfigured() ? 'loading' : 'loaded'
   );
+  const [granularLoaded, setGranularLoaded] = useState<boolean>(
+    () => isTrustedPreviewEnvironment() || !isFirebaseConfigured()
+  );
   const [publicSyncError, setPublicSyncError] = useState<string | null>(null);
   const [pendingEditorialEditTarget, setPendingEditorialEditTarget] =
     useState<InitialEditorialEditTarget | null>(null);
@@ -426,7 +445,10 @@ export default function App() {
 
   const refreshPublishedGranularContent = useCallback(
     async (options?: { throwOnError?: boolean }) => {
-      if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) return;
+      if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) {
+        setGranularLoaded(true);
+        return;
+      }
       try {
         const bundle = await fetchPublishedGranularContent();
         setGranularBundle(bundle);
@@ -448,6 +470,8 @@ export default function App() {
         if (options?.throwOnError) {
           throw err;
         }
+      } finally {
+        setGranularLoaded(true);
       }
     },
     []
@@ -846,10 +870,14 @@ export default function App() {
     void syncFeedbackWithFirestore(false).catch(() => {});
   }, [isAdmin, isPreviewMode]);
 
-  // SEO update on navigation
+  // SEO update on navigation or active shared/viewed article
   useEffect(() => {
-    updatePageSeo(currentSection);
-  }, [currentSection]);
+    if (activeArticleSeo) {
+      updateArticleSeo(activeArticleSeo, currentSection);
+    } else {
+      updatePageSeo(currentSection);
+    }
+  }, [activeArticleSeo, currentSection]);
 
   // Hàm tải nội dung công khai từ Cloud Firestore (hoặc JSON dự phòng khi chưa cấu hình Firebase)
   // - KHÔNG hồi sinh bài tin tức/hoạt động mặc định đã bị xóa trên Firebase Production
@@ -953,9 +981,78 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Sync route from URL hash if user refreshes or follows deep links
+  const getSectionHashPath = useCallback((section: NavSection): string => {
+    const hashMap: Record<NavSection, string> = {
+      home: '',
+      about: 'gioi-thieu',
+      staff: 'ban-giam-hieu',
+      news: 'tin-tuc',
+      activities: 'hoat-dong',
+      admissions: 'tuyen-sinh',
+      'student-lookup': 'tra-cuu',
+      documents: 'tai-lieu',
+      gallery: 'thu-vien-anh',
+      contact: 'lien-he',
+      search: 'tim-kiem',
+    };
+    return hashMap[section] || '';
+  }, []);
+
+  // Đồng bộ địa chỉ trình duyệt (URL riêng cho từng bài viết) và thẻ SEO khi mở / đóng chi tiết bài đăng công khai
+  const syncArticleUrlAndSeo = useCallback(
+    (payload: ShareableArticlePayload | null, sectionOverride?: NavSection) => {
+      const targetSection = sectionOverride || currentSection;
+      setActiveArticleSeo(payload);
+      if (typeof window === 'undefined') return;
+      try {
+        if (payload) {
+          const nextUrl = `${window.location.pathname}?loai=${encodeURIComponent(
+            payload.slug
+          )}&id=${encodeURIComponent(payload.id)}`;
+          window.history.replaceState(null, '', nextUrl);
+        } else {
+          const hashPath = getSectionHashPath(targetSection);
+          const cleanUrl = hashPath
+            ? `${window.location.pathname}#${hashPath}`
+            : window.location.pathname;
+          window.history.replaceState(null, '', cleanUrl);
+        }
+      } catch {
+        // Bỏ qua trong môi trường sandbox hạn chế History API
+      }
+    },
+    [currentSection, getSectionHashPath]
+  );
+
+  // Mở / đóng bài viết Tin tức kèm đồng bộ URL riêng & SEO
+  const handleSelectNews = useCallback(
+    (news: NewsItem | null, switchToNewsSection = false) => {
+      setSelectedNews(news);
+      if (news) {
+        setDeepLinkNotice(null);
+        if (switchToNewsSection) {
+          setCurrentSection('news');
+        }
+        const payload = buildNewsSharePayload(news);
+        syncArticleUrlAndSeo(payload, 'news');
+      } else {
+        syncArticleUrlAndSeo(null, switchToNewsSection ? 'news' : currentSection);
+      }
+    },
+    [syncArticleUrlAndSeo, currentSection]
+  );
+
+  // Sync route from URL query/hash if user refreshes, navigates back/forward, or opens a shared deep link
   useEffect(() => {
-    const parseHash = () => {
+    const syncRouteFromLocation = () => {
+      const deepLink = parseDeepLinkFromLocation(window.location);
+      if (deepLink) {
+        setCurrentSection(deepLink.section);
+        setPendingDeepLink(deepLink);
+        setDeepLinkNotice(null);
+        return;
+      }
+
       const rawHash = window.location.hash.replace('#', '');
       const [hashPath, queryString] = rawHash.split('?');
       const validSections: Record<string, NavSection> = {
@@ -974,6 +1071,8 @@ export default function App() {
       };
       if (hashPath && validSections[hashPath]) {
         setCurrentSection(validSections[hashPath]);
+        setSelectedNews(null);
+        setActiveArticleSeo(null);
         if (hashPath === 'tim-kiem' && queryString) {
           const params = new URLSearchParams(queryString);
           const q = params.get('q');
@@ -983,31 +1082,119 @@ export default function App() {
         }
       }
     };
-    parseHash();
-    window.addEventListener('hashchange', parseHash);
-    return () => window.removeEventListener('hashchange', parseHash);
+    syncRouteFromLocation();
+    window.addEventListener('hashchange', syncRouteFromLocation);
+    window.addEventListener('popstate', syncRouteFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncRouteFromLocation);
+      window.removeEventListener('popstate', syncRouteFromLocation);
+    };
   }, []);
 
-  // Update hash when section changes
+  // Tự động phân giải liên kết chia sẻ công khai (?loai=...&id=... hoặc #chuyen-muc?id=...)
+  // Chỉ mở nội dung công khai (status !== 'draft'), tuyệt đối không lộ dữ liệu riêng tư hay hồ sơ học sinh
+  useEffect(() => {
+    if (!pendingDeepLink) return;
+
+    const { type: contentType, id, section } = pendingDeepLink;
+    if (currentSection !== section) {
+      setCurrentSection(section);
+    }
+
+    if (contentType === 'news') {
+      const found = effectivePublicContent.news.find(
+        (n) => n.id === id && n.status !== 'draft'
+      );
+      if (found) {
+        setSelectedNews(found);
+        const payload = buildNewsSharePayload(found);
+        syncArticleUrlAndSeo(payload, 'news');
+        setPendingDeepLink(null);
+        setDeepLinkNotice(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    } else if (contentType === 'activity') {
+      const found = effectivePublicContent.activities.find(
+        (a) => a.id === id && a.status !== 'draft'
+      );
+      if (found) {
+        setPendingActivityId(found.id);
+        setPendingDeepLink(null);
+        setDeepLinkNotice(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    } else if (contentType === 'gallery-photo') {
+      const found = effectivePublicContent.gallery.find(
+        (g) => g.id === id && g.status !== 'draft'
+      );
+      if (found) {
+        setPendingGalleryAlbumId(null);
+        setPendingGalleryPhotoId(found.id);
+        setPendingDeepLink(null);
+        setDeepLinkNotice(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    } else if (contentType === 'gallery-album') {
+      const found = (effectivePublicContent.galleryAlbums || []).find(
+        (a) => a.id === id && a.status !== 'draft'
+      );
+      if (found) {
+        setPendingGalleryPhotoId(null);
+        setPendingGalleryAlbumId(found.id);
+        setPendingDeepLink(null);
+        setDeepLinkNotice(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    } else if (contentType === 'document') {
+      const found = effectivePublicContent.documents.find(
+        (d) => d.id === id && d.status !== 'draft'
+      );
+      if (found) {
+        setPendingDocumentFocus({ id: found.id, title: '' });
+        setPendingDeepLink(null);
+        setDeepLinkNotice(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+
+    // Chỉ thông báo không tìm thấy sau khi cả publicContent lẫn granular Firestore đã tải xong
+    if (publicSyncStatus !== 'loading' && granularLoaded) {
+      setPendingDeepLink(null);
+      setDeepLinkNotice(
+        'Bài viết hoặc nội dung bạn mở không tồn tại hoặc chưa được công khai trên Cổng thông tin nhà trường.'
+      );
+    }
+  }, [
+    pendingDeepLink,
+    effectivePublicContent,
+    publicSyncStatus,
+    granularLoaded,
+    currentSection,
+    syncArticleUrlAndSeo,
+  ]);
+
+  // Update URL when section changes (clears stale article query parameters cleanly)
   const handleNavigate = (section: NavSection) => {
     setCurrentSection(section);
-    const hashMap: Record<NavSection, string> = {
-      home: '',
-      about: 'gioi-thieu',
-      staff: 'ban-giam-hieu',
-      news: 'tin-tuc',
-      activities: 'hoat-dong',
-      admissions: 'tuyen-sinh',
-      'student-lookup': 'tra-cuu',
-      documents: 'tai-lieu',
-      gallery: 'thu-vien-anh',
-      contact: 'lien-he',
-      search: 'tim-kiem',
-    };
-    if (hashMap[section]) {
-      window.location.hash = hashMap[section];
-    } else {
-      window.history.pushState(null, '', window.location.pathname);
+    setPendingDeepLink(null);
+    setDeepLinkNotice(null);
+    setSelectedNews(null);
+    setActiveArticleSeo(null);
+    const hashPath = getSectionHashPath(section);
+    const cleanUrl = hashPath
+      ? `${window.location.pathname}#${hashPath}`
+      : window.location.pathname;
+    try {
+      window.history.pushState(null, '', cleanUrl);
+    } catch {
+      if (hashPath) {
+        window.location.hash = hashPath;
+      }
     }
   };
 
@@ -1015,49 +1202,59 @@ export default function App() {
     const cleaned = cleanSearchQuery(rawQuery);
     setGlobalSearchQuery(cleaned);
     setCurrentSection('search');
+    setSelectedNews(null);
+    setActiveArticleSeo(null);
+    setPendingDeepLink(null);
+    setDeepLinkNotice(null);
     const nextHash = cleaned
       ? `tim-kiem?q=${encodeURIComponent(cleaned)}`
       : 'tim-kiem';
-    window.location.hash = nextHash;
+    try {
+      window.history.pushState(null, '', `${window.location.pathname}#${nextHash}`);
+    } catch {
+      window.location.hash = nextHash;
+    }
   }, []);
 
-  const handleOpenSearchResult = useCallback((result: SiteSearchResultItem) => {
-    if (result.type === 'news' && result.newsItem) {
-      setSelectedNews(result.newsItem);
-      handleNavigate('news');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
-    if (result.type === 'activities' && result.activityItem) {
-      setPendingActivityId(result.activityItem.id);
-      handleNavigate('activities');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
-    if (result.type === 'gallery') {
-      if (result.subType === 'album' && result.galleryAlbum) {
-        setPendingGalleryPhotoId(null);
-        setPendingGalleryAlbumId(result.galleryAlbum.id);
-      } else if (result.galleryItem) {
-        setPendingGalleryAlbumId(null);
-        setPendingGalleryPhotoId(result.galleryItem.id);
+  const handleOpenSearchResult = useCallback(
+    (result: SiteSearchResultItem) => {
+      if (result.type === 'news' && result.newsItem) {
+        handleSelectNews(result.newsItem, true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
       }
-      handleNavigate('gallery');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
 
-    if (result.type === 'documents' && result.documentItem) {
-      setPendingDocumentFocus({
-        id: result.documentItem.id,
-        title: result.documentItem.title,
-      });
-      handleNavigate('documents');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  }, []);
+      if (result.type === 'activities' && result.activityItem) {
+        setPendingActivityId(result.activityItem.id);
+        handleNavigate('activities');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (result.type === 'gallery') {
+        if (result.subType === 'album' && result.galleryAlbum) {
+          setPendingGalleryPhotoId(null);
+          setPendingGalleryAlbumId(result.galleryAlbum.id);
+        } else if (result.galleryItem) {
+          setPendingGalleryAlbumId(null);
+          setPendingGalleryPhotoId(result.galleryItem.id);
+        }
+        handleNavigate('gallery');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (result.type === 'documents' && result.documentItem) {
+        setPendingDocumentFocus({
+          id: result.documentItem.id,
+          title: '',
+        });
+        handleNavigate('documents');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [handleSelectNews]
+  );
 
   // Open the card editor for ANY card — ưu tiên mở trình biên tập đa phương tiện đầy đủ nếu là bài đăng giáo viên trên Firestore
   const handleOpenEditCard = (payload: EditableCardPayload) => {
@@ -2388,6 +2585,35 @@ export default function App() {
         />
       )}
 
+      {/* Deep-link loading / polite not-found banner (không lộ thông tin nội bộ) */}
+      {pendingDeepLink && (publicSyncStatus === 'loading' || !granularLoaded) && (
+        <div className="bg-emerald-50 border-b border-emerald-200 text-emerald-900 px-4 py-2 text-xs">
+          <div className="max-w-7xl mx-auto flex items-center gap-2 font-semibold">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+            <span>Đang tải đúng bài viết từ liên kết chia sẻ...</span>
+          </div>
+        </div>
+      )}
+
+      {deepLinkNotice && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-950 px-4 py-2.5 text-xs">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>{deepLinkNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDeepLinkNotice(null)}
+              aria-label="Đóng thông báo liên kết"
+              className="p-1 rounded-md hover:bg-amber-200/60 text-amber-800 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Section Content */}
       <main className="flex-1">
         {currentSection === 'home' && (
@@ -2397,11 +2623,13 @@ export default function App() {
             onEditCard={handleOpenEditCard}
             onNavigate={handleNavigate}
             onSelectNews={(news) => {
-              setSelectedNews(news);
-              setCurrentSection('news');
+              handleSelectNews(news, true);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onToggleFeatureNews={handleToggleFeatureNews}
             onToggleHighlightActivity={handleToggleHighlightActivity}
+            onShareArticle={setShareTarget}
+            onActiveArticleChange={(payload) => syncArticleUrlAndSeo(payload, 'home')}
           />
         )}
 
@@ -2427,10 +2655,11 @@ export default function App() {
             isAdmin={isAdmin}
             onEditCard={handleOpenEditCard}
             selectedNews={selectedNews}
-            onSelectNews={setSelectedNews}
+            onSelectNews={(news) => handleSelectNews(news, false)}
             onToggleFeatureNews={handleToggleFeatureNews}
             onAddNews={handleAddNews}
             onDeleteNews={handleDeleteNews}
+            onShareArticle={setShareTarget}
           />
         )}
 
@@ -2446,6 +2675,8 @@ export default function App() {
             }}
             initialSelectedActivityId={pendingActivityId}
             onClearInitialActivity={() => setPendingActivityId(null)}
+            onShareArticle={setShareTarget}
+            onActiveArticleChange={(payload) => syncArticleUrlAndSeo(payload, 'activities')}
           />
         )}
 
@@ -2518,6 +2749,8 @@ export default function App() {
             initialSearchQuery={pendingDocumentFocus?.title || ''}
             highlightedDocId={pendingDocumentFocus?.id || null}
             onClearDocumentFocus={() => setPendingDocumentFocus(null)}
+            onShareArticle={setShareTarget}
+            onActiveArticleChange={(payload) => syncArticleUrlAndSeo(payload, 'documents')}
           />
         )}
 
@@ -2537,6 +2770,8 @@ export default function App() {
               setPendingGalleryPhotoId(null);
               setPendingGalleryAlbumId(null);
             }}
+            onShareArticle={setShareTarget}
+            onActiveArticleChange={(payload) => syncArticleUrlAndSeo(payload, 'gallery')}
           />
         )}
 
@@ -2700,6 +2935,12 @@ export default function App() {
         isOpen={isAdmissionsSummaryOpen}
         onClose={() => setIsAdmissionsSummaryOpen(false)}
         isAdmin={isAdmin}
+      />
+
+      {/* Public Article Social Sharing Modal */}
+      <ShareArticleModal
+        article={shareTarget}
+        onClose={() => setShareTarget(null)}
       />
     </div>
   );
