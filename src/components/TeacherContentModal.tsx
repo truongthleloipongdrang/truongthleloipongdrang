@@ -66,6 +66,10 @@ import {
 import { ArticleBlock, GalleryAlbumPhoto, MemberUser, SiteContent } from '../types';
 import { ALLOWED_DOCUMENT_FILE_TYPES } from '../urlValidation';
 import { ImageUrlPreview } from './ImageUrlPreview';
+import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
 import {
@@ -353,7 +357,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const openActEdit = (item: FirestoreActivityItem) => {
     setEditingActivity(item);
     setActTitle(item.title);
-    setActCategory(item.category);
+    setActCategory(normalizeActivityCategorySlug(item.category));
     setActDate(item.date);
     setActDesc(item.description);
     const parsedPayload = parseArticleContentPayload({
@@ -386,7 +390,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setSaving(true);
     setBanner(null);
     try {
-      const subDef = ACTIVITY_SUB_SCOPES.find((s) => s.categorySlug === actCategory);
+      const normalizedActCategory = normalizeActivityCategorySlug(actCategory);
+      const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedActCategory);
       const extraImages = actExtraImagesText
         .split('\n')
         .map((s) => s.trim())
@@ -398,8 +403,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
       await saveEditorialActivityItem(
         {
           title: actTitle,
-          category: actCategory,
-          categoryLabel: subDef?.label || 'Hoạt động',
+          category: normalizedActCategory,
+          categoryLabel: canonicalLabel,
           date: actDate,
           description: actDesc,
           content: cleanPlain,
@@ -421,7 +426,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
         type: 'success',
         text:
           status === 'published'
-            ? `Đã xuất bản trực tiếp hoạt động vào danh mục "${subDef?.label || actCategory}"!`
+            ? `Đã xuất bản trực tiếp hoạt động vào danh mục "${canonicalLabel}"!`
             : 'Đã lưu bản nháp hoạt động cá nhân.',
       });
     } catch (err: any) {
@@ -1417,7 +1422,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                 <div className="min-w-0 space-y-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <span className="text-[10px] font-bold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-full">
-                                      {item.categoryLabel}
+                                      {getCanonicalActivityCategoryLabel(item.category)}
                                     </span>
                                     <span
                                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${

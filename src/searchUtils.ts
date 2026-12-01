@@ -7,6 +7,10 @@ import {
   SiteContent,
 } from './types';
 import { getActivityCategoryLabel, getGalleryCategoryLabel } from './mediaHelpers';
+import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from './activityCategoryHelpers';
 import { extractPlainTextFromArticle } from './videoHelpers';
 
 export type SearchResultType = 'news' | 'activities' | 'gallery' | 'documents';
@@ -274,7 +278,8 @@ export function searchPublicSiteContent(
       const uidKey = `activities:${item.id}`;
       if (seenKeys.has(uidKey)) continue;
 
-      const resolvedCatLabel = item.categoryLabel || getActivityCategoryLabel(item.category);
+      const normalizedCategory = normalizeActivityCategorySlug(item.category);
+      const resolvedCatLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
       const searchableBody = extractPlainTextFromArticle({
         content: item.content,
         blocks: item.blocks,
@@ -283,7 +288,7 @@ export function searchPublicSiteContent(
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: item.title, weight: 30 },
         { text: resolvedCatLabel, weight: 20 },
-        { text: ACTIVITY_CATEGORY_KEYWORDS[item.category] || item.category, weight: 14 },
+        { text: ACTIVITY_CATEGORY_KEYWORDS[normalizedCategory] || normalizedCategory, weight: 14 },
         { text: 'hoạt động giáo dục', weight: 6 },
         { text: item.description, weight: 16 },
         { text: searchableBody, weight: 10 },
@@ -302,7 +307,11 @@ export function searchPublicSiteContent(
           date: item.date || '',
           imageUrl: item.imageUrl || undefined,
           score,
-          activityItem: item,
+          activityItem: {
+            ...item,
+            category: normalizedCategory,
+            categoryLabel: resolvedCatLabel,
+          },
         });
       }
     }

@@ -20,7 +20,10 @@ import {
   Search,
 } from 'lucide-react';
 import { ActivityItem, EditableCardPayload } from '../types';
-import { getActivityCategoryLabel } from '../mediaHelpers';
+import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 import { matchesVietnameseSearch } from '../searchUtils';
 import {
   extractPlainTextFromArticle,
@@ -90,7 +93,9 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   ];
 
   const filtered = activities.filter((a) => {
-    const matchesCat = filterCategory === 'all' || a.category === filterCategory;
+    const normalizedCat = normalizeActivityCategorySlug(a.category);
+    const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedCat);
+    const matchesCat = filterCategory === 'all' || normalizedCat === filterCategory;
     const searchableBody = extractPlainTextFromArticle({
       content: a.content,
       blocks: a.blocks,
@@ -100,9 +105,8 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       a.title,
       a.description,
       searchableBody,
-      a.categoryLabel,
-      getActivityCategoryLabel(a.category),
-      a.category,
+      canonicalLabel,
+      normalizedCat,
       a.date,
     ]);
     return matchesCat && matchesQuery;
@@ -178,22 +182,44 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-start md:justify-center space-x-2 overflow-x-auto pb-1 text-xs font-bold">
+        <div
+          role="tablist"
+          aria-label="Lọc danh mục hoạt động"
+          className="flex items-center justify-start md:justify-center md:flex-wrap gap-2 overflow-x-auto pb-1.5 -mx-1 px-1 sm:mx-0 sm:px-0 text-xs font-bold"
+        >
           {categories.map((cat) => {
             const Icon = cat.icon;
+            const isActive = filterCategory === cat.id;
+            const count =
+              cat.id === 'all'
+                ? activities.length
+                : activities.filter(
+                    (a) => normalizeActivityCategorySlug(a.category) === cat.id
+                  ).length;
             return (
               <button
                 key={cat.id}
                 type="button"
+                role="tab"
+                aria-selected={isActive}
                 onClick={() => setFilterCategory(cat.id)}
-                className={`inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
-                  filterCategory === cat.id
+                className={`inline-flex items-center space-x-1.5 px-3.5 sm:px-4 py-2 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
                     ? 'bg-emerald-700 text-white shadow-xs'
                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
                 }`}
               >
-                {Icon && <Icon className="w-3.5 h-3.5" />}
+                {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
                 <span>{cat.label}</span>
+                <span
+                  className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {count}
+                </span>
               </button>
             );
           })}
@@ -269,14 +295,15 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
+                        const normalizedCat = normalizeActivityCategorySlug(act.category);
                         onEditCard({
                           sectionKey: 'activities',
                           itemId: act.id,
                           title: act.title,
-                          subtitle: act.categoryLabel,
+                          subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
                           content: act.description,
                           imageUrl: act.imageUrl,
-                          category: act.category,
+                          category: normalizedCat,
                           highlight: act.highlight,
                           extraField1Label: 'Lịch hoạt động',
                           extraField1Value: act.date,
@@ -312,7 +339,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                       </span>
                     )}
                     <span className="absolute bottom-2.5 left-2.5 bg-emerald-900/90 text-white text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-md backdrop-blur-xs">
-                      {act.categoryLabel || getActivityCategoryLabel(act.category)}
+                      {getCanonicalActivityCategoryLabel(act.category)}
                     </span>
 
                     {(extraPhotosCount > 0 || hasVideo) && (
@@ -391,7 +418,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
               </button>
               <div className="absolute bottom-4 left-4 flex flex-wrap items-center gap-2">
                 <span className="bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-md">
-                  {selectedActivity.categoryLabel || getActivityCategoryLabel(selectedActivity.category)}
+                  {getCanonicalActivityCategoryLabel(selectedActivity.category)}
                 </span>
                 {selectedActivity.highlight && (
                   <span className="bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-xs font-black px-3 py-1.5 rounded-xl shadow-md flex items-center gap-1">
@@ -504,14 +531,15 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                     onClick={() => {
                       const act = selectedActivity;
                       setSelectedActivity(null);
+                      const normalizedCat = normalizeActivityCategorySlug(act.category);
                       onEditCard({
                         sectionKey: 'activities',
                         itemId: act.id,
                         title: act.title,
-                        subtitle: act.categoryLabel,
+                        subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
                         content: act.description,
                         imageUrl: act.imageUrl,
-                        category: act.category,
+                        category: normalizedCat,
                         highlight: act.highlight,
                         extraField1Label: 'Lịch hoạt động',
                         extraField1Value: act.date,

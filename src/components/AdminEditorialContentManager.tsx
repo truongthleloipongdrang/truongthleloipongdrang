@@ -60,6 +60,11 @@ import { getOnlineSession, isOnlineAuthenticated } from '../onlineStore';
 import { ArticleBlock, GalleryAlbumPhoto, SiteContent } from '../types';
 import { ALLOWED_DOCUMENT_FILE_TYPES, validateDocumentUrl } from '../urlValidation';
 import { validateHttpsImageUrl } from '../mediaHelpers';
+import {
+  detectCategoryLabelMismatch,
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 import { ImageUrlPreview } from './ImageUrlPreview';
 import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
@@ -398,7 +403,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
           ? parsed.blocks
           : convertPlainTextToBlocks(parsed.plainText || it.content || '');
       setActTitle(it.title);
-      setActCategory(it.category);
+      setActCategory(normalizeActivityCategorySlug(it.category));
       setActDate(it.date);
       setActDesc(it.description);
       setActContent(parsed.plainText || '');
@@ -659,7 +664,8 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         );
         savedTitle = verifiedDoc.title;
       } else if (editingTarget.kind === 'activities') {
-        const subDef = ACTIVITY_SUB_SCOPES.find((s) => s.categorySlug === actCategory);
+        const normalizedActCategory = normalizeActivityCategorySlug(actCategory);
+        const canonicalActLabel = getCanonicalActivityCategoryLabel(normalizedActCategory);
         const extraImages = actExtraImagesText
           .split('\n')
           .map((s) => s.trim())
@@ -671,8 +677,8 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         const verifiedDoc = await saveEditorialActivityItem(
           {
             title: actTitle,
-            category: actCategory,
-            categoryLabel: subDef?.label || 'Hoạt động',
+            category: normalizedActCategory,
+            categoryLabel: canonicalActLabel,
             date: actDate,
             description: actDesc,
             content: cleanPlain,
@@ -977,12 +983,16 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
     if (sectionFilter === 'all' || sectionFilter === 'activities') {
       for (const item of bundle.activityItems) {
         const videoCount = getAllVideosFromArticle(item).length;
+        const mismatch = detectCategoryLabelMismatch(item);
+        const canonicalCatLabel = getCanonicalActivityCategoryLabel(item.category);
         rows.push({
           key: `activities:${item.id}`,
           kind: 'activities',
           collectionName: 'activityItems',
           badgeLabel: videoCount > 0 ? `Hoạt động (${videoCount} Video)` : 'Hoạt động',
-          categoryLabel: item.categoryLabel || item.category,
+          categoryLabel: mismatch.hasMismatch
+            ? `${canonicalCatLabel} (lệch nhãn cũ: ${mismatch.storedLabel})`
+            : canonicalCatLabel,
           id: item.id,
           title: item.title,
           excerpt: item.description,

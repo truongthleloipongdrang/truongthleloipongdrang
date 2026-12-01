@@ -26,6 +26,12 @@ import {
   parseMultipleImageUrls,
   validateHttpsImageUrl,
 } from '../mediaHelpers';
+import {
+  detectCategoryLabelMismatch,
+  getCanonicalActivityCategoryLabel,
+  isValidActivityCategorySlug,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 import { ImageUrlPreview } from './ImageUrlPreview';
 import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
@@ -109,7 +115,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     setEditingId(null);
     setTitle('');
     setDate(todayLabel());
-    setCategory(filterCategory !== 'all' ? filterCategory : 'day-hoc');
+    setCategory(filterCategory !== 'all' ? normalizeActivityCategorySlug(filterCategory) : '');
     setDescription('');
     setContent('');
     setBlocks([{ id: `blk-act-${Date.now()}`, type: 'paragraph', text: '' }]);
@@ -127,7 +133,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     setEditingId(act.id);
     setTitle(act.title);
     setDate(act.date || todayLabel());
-    setCategory(act.category || 'day-hoc');
+    setCategory(normalizeActivityCategorySlug(act.category));
     setDescription(act.description || '');
     const parsed = parseArticleContentPayload({
       content: act.content || '',
@@ -184,6 +190,11 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
 
     if (cleanTitle.length < 3) {
       setFormError('Vui lòng nhập tiêu đề hoạt động (ít nhất 3 ký tự).');
+      return;
+    }
+
+    if (!isValidActivityCategorySlug(category)) {
+      setFormError('Vui lòng chọn đúng 1 trong 7 danh mục hoạt động trước khi lưu.');
       return;
     }
 
@@ -249,12 +260,13 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
       videos: extraVideos,
     });
 
-    const categoryLabel = getActivityCategoryLabel(category);
+    const normalizedCat = normalizeActivityCategorySlug(category);
+    const categoryLabel = getCanonicalActivityCategoryLabel(normalizedCat);
 
     const payload: ActivityItem = {
       id: editingId || `act-${Date.now()}`,
       title: cleanTitle,
-      category,
+      category: normalizedCat,
       categoryLabel,
       date: cleanDate,
       description: cleanDesc,
@@ -301,13 +313,15 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
   };
 
   const filteredActivities = activities.filter((act) => {
-    const matchCat = filterCategory === 'all' || act.category === filterCategory;
+    const normCat = normalizeActivityCategorySlug(act.category);
+    const canonicalLabel = getCanonicalActivityCategoryLabel(normCat);
+    const matchCat = filterCategory === 'all' || normCat === filterCategory;
     const q = searchQuery.trim().toLowerCase();
     const matchQ =
       !q ||
       act.title.toLowerCase().includes(q) ||
       act.description.toLowerCase().includes(q) ||
-      act.categoryLabel.toLowerCase().includes(q);
+      canonicalLabel.toLowerCase().includes(q);
     return matchCat && matchQ;
   });
 
@@ -422,7 +436,9 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
             Tất cả ({activities.length})
           </button>
           {ACTIVITY_CATEGORIES.map((cat) => {
-            const count = activities.filter((a) => a.category === cat.id).length;
+            const count = activities.filter(
+              (a) => normalizeActivityCategorySlug(a.category) === cat.id
+            ).length;
             return (
               <button
                 key={cat.id}
@@ -488,8 +504,21 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className="bg-emerald-100 text-emerald-900 font-bold px-2 py-0.5 rounded">
-                      {getActivityCategoryLabel(act.category)}
+                      {getCanonicalActivityCategoryLabel(act.category)}
                     </span>
+                    {(() => {
+                      const mismatch = detectCategoryLabelMismatch(act);
+                      if (!mismatch.hasMismatch) return null;
+                      return (
+                        <span
+                          className="bg-amber-100 text-amber-900 border border-amber-300 font-bold px-2 py-0.5 rounded inline-flex items-center gap-1"
+                          title={`Nhãn cũ lưu trong dữ liệu là "${mismatch.storedLabel}" nhưng mã danh mục là "${mismatch.normalizedCategory}"`}
+                        >
+                          <AlertTriangle className="w-3 h-3 text-amber-700" />
+                          Nhãn cũ lệch: {mismatch.storedLabel}
+                        </span>
+                      );
+                    })()}
                     <span className="text-slate-400 inline-flex items-center gap-1">
                       <Calendar className="w-3 h-3" />
                       {act.date}
@@ -622,10 +651,12 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                     Danh mục hoạt động *
                   </label>
                   <select
+                    required
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
                     className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white font-semibold"
                   >
+                    <option value="">-- Chọn đúng danh mục hoạt động --</option>
                     {ACTIVITY_CATEGORIES.map((cat) => (
                       <option key={cat.id} value={cat.id}>
                         {cat.label}
