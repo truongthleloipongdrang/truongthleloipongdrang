@@ -7,7 +7,7 @@ import {
 } from './videoHelpers';
 
 export const DEFAULT_SCHOOL_OG_IMAGE =
-  'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=1200&q=80';
+  'https://ik.imagekit.io/anhtruonghoc/HINH_ANH/Hoat_dong/t%E1%BA%ADp%20th%E1%BB%83%20th%E1%BA%A7y%20c%C3%B4%2023-24.jpg?updatedAt=1795918928708';
 
 export type ResolvedSocialImageSource =
   | 'cover'
@@ -400,9 +400,9 @@ export function resolveArticleSocialImage(
     url: DEFAULT_SCHOOL_OG_IMAGE,
     rawUrl: DEFAULT_SCHOOL_OG_IMAGE,
     source: 'school-default',
-    isImageKit: false,
-    width: 1200,
-    height: 800,
+    isImageKit: true,
+    width: 1280,
+    height: 853,
     mimeType: 'image/jpeg',
   };
 }

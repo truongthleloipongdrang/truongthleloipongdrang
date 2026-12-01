@@ -1,4 +1,5 @@
 import { NavSection } from './types';
+import { DEFAULT_SCHOOL_OG_IMAGE } from './shareImageHelpers';
 
 const CANONICAL_BASE_URL = 'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
 const SITE_NAME = 'Trường Tiểu học Lê Lợi';
@@ -6,7 +7,7 @@ const SITE_NAME = 'Trường Tiểu học Lê Lợi';
 const SECTION_SEO_TITLES: Record<NavSection, { title: string; desc: string }> = {
   home: {
     title: 'Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk',
-    desc: 'Website Trường Tiểu học Lê Lợi, xã Pơng Drang, tỉnh Đắk Lắk. Cập nhật tin tức, thông báo, tuyển sinh lớp 1, hoạt động giáo dục và thông tin nhà trường.',
+    desc: 'Cổng thông tin điện tử Trường Tiểu học Lê Lợi. Nơi cập nhật tin tức, hoạt động giáo dục và thông tin nhà trường.',
   },
   about: {
     title: 'Giới Thiệu Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk',
@@ -50,8 +51,7 @@ const SECTION_SEO_TITLES: Record<NavSection, { title: string; desc: string }> = 
   },
 };
 
-const DEFAULT_OG_IMAGE =
-  'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=1200&q=80';
+const DEFAULT_OG_IMAGE = DEFAULT_SCHOOL_OG_IMAGE;
 
 function setMetaContent(selector: string, content: string) {
   const el = document.querySelector(selector);
@@ -71,6 +71,7 @@ export function updatePageSeo(section: NavSection) {
   setMetaContent('meta[property="og:description"]', seoInfo.desc);
   setMetaContent('meta[property="og:url"]', CANONICAL_BASE_URL);
   setMetaContent('meta[property="og:image"]', DEFAULT_OG_IMAGE);
+  setMetaContent('meta[property="og:image:secure_url"]', DEFAULT_OG_IMAGE);
   setMetaContent('meta[name="twitter:title"]', seoInfo.title);
   setMetaContent('meta[name="twitter:description"]', seoInfo.desc);
   setMetaContent('meta[name="twitter:url"]', CANONICAL_BASE_URL);
@@ -110,6 +111,7 @@ export function updateArticleSeo(
   setMetaContent('meta[property="og:description"]', cleanDesc);
   setMetaContent('meta[property="og:url"]', article.url);
   setMetaContent('meta[property="og:image"]', image);
+  setMetaContent('meta[property="og:image:secure_url"]', image);
   setMetaContent('meta[name="twitter:title"]', fullTitle);
   setMetaContent('meta[name="twitter:description"]', cleanDesc);
   setMetaContent('meta[name="twitter:url"]', article.url);
