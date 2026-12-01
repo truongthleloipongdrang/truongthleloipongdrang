@@ -98,6 +98,63 @@ export interface Teacher {
   achievements?: string[];
 }
 
+export type VideoPlatform =
+  | 'youtube'
+  | 'youtube_shorts'
+  | 'tiktok'
+  | 'facebook_video'
+  | 'facebook_reels'
+  | 'vimeo'
+  | 'google_drive';
+
+export type VideoAspectRatio = '16:9' | '9:16' | '1:1' | '4:3';
+
+export interface VideoAttachment {
+  id: string;
+  url: string;
+  canonicalUrl: string;
+  embedUrl?: string;
+  platform: VideoPlatform;
+  platformLabel: string;
+  aspectRatio: VideoAspectRatio;
+  thumbnailUrl?: string;
+  title?: string;
+  caption?: string;
+  embeddable: boolean;
+  fallbackReason?: string;
+  order?: number;
+}
+
+export type ArticleBlock =
+  | {
+      id: string;
+      type: 'paragraph';
+      text: string;
+    }
+  | {
+      id: string;
+      type: 'subheading';
+      text: string;
+    }
+  | {
+      id: string;
+      type: 'list';
+      style: 'bullet' | 'numbered';
+      items: string[];
+    }
+  | {
+      id: string;
+      type: 'image';
+      imageUrl: string;
+      caption?: string;
+      alt?: string;
+    }
+  | {
+      id: string;
+      type: 'video';
+      video: VideoAttachment;
+    };
+
 export interface NewsItem {
   id: string;
   title: string;
@@ -108,6 +165,9 @@ export interface NewsItem {
   date: string;
   author: string;
   imageUrl: string;
+  imageCaption?: string;
+  blocks?: ArticleBlock[];
+  videos?: VideoAttachment[];
   isFeatured?: boolean;
   isExternalLink?: boolean;
   externalUrl?: string;
@@ -133,9 +193,11 @@ export interface ActivityItem {
   date: string;
   description: string;
   content?: string;
+  blocks?: ArticleBlock[];
   imageUrl: string;
   images?: string[];
   videoUrl?: string;
+  videos?: VideoAttachment[];
   highlight?: boolean;
   order?: number;
   authorUid?: string;
@@ -275,6 +337,9 @@ export interface GalleryItem {
   imageUrl: string;
   caption: string;
   date: string;
+  mediaType?: 'image' | 'video';
+  videoUrl?: string;
+  video?: VideoAttachment;
   order?: number;
   authorUid?: string;
   authorEmail?: string;
@@ -284,6 +349,9 @@ export interface GalleryItem {
 export interface GalleryAlbumPhoto {
   id: string;
   imageUrl: string;
+  mediaType?: 'image' | 'video';
+  videoUrl?: string;
+  video?: VideoAttachment;
   title?: string;
   caption?: string;
   date?: string;

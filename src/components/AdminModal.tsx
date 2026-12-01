@@ -67,6 +67,8 @@ import {
   MessageSquareText,
   Mail,
   Eye,
+  Video,
+  Edit3,
 } from 'lucide-react';
 import {
   SiteContent,
@@ -82,7 +84,16 @@ import {
 } from '../types';
 import { AdminActivitiesManager } from './AdminActivitiesManager';
 import { AdminGalleryManager } from './AdminGalleryManager';
+import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 import { getPublicContentByteSize } from '../mediaHelpers';
+import {
+  convertPlainTextToBlocks,
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  parseArticleContentPayload,
+  resolveSafePosterForVideos,
+  serializeArticleContentPayload,
+} from '../videoHelpers';
 import {
   exportContentAsJson,
   fetchRemoteSiteContent,
@@ -217,6 +228,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   // Active dashboard tab
   const [activeTab, setActiveTab] = useState<AdminTabKey>(initialTab || 'school');
   const [editorialSectionFilter, setEditorialSectionFilter] = useState<EditorialSectionFilter>('all');
+  const [expandedNewsEditorId, setExpandedNewsEditorId] = useState<string | null>(null);
 
   const openEditorialPostsTab = (filter: EditorialSectionFilter = 'all') => {
     setEditorialSectionFilter(filter);
@@ -2080,156 +2092,327 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   )}
 
                   <div className="space-y-3">
-                    {draft.news.map((item, idx) => (
-                      <div
-                        key={item.id}
-                        className={`border rounded-xl p-3 bg-white space-y-2 transition-all ${
-                          item.isFeatured
-                            ? 'border-amber-400 bg-amber-50/20'
-                            : 'border-slate-200'
-                        }`}
-                      >
-                        <div className="flex justify-between items-start gap-2">
-                          <input
-                            type="text"
-                            value={item.title}
+                    {draft.news.map((item, idx) => {
+                      const newsVideos = getAllVideosFromArticle(item);
+                      const isExpanded = expandedNewsEditorId === item.id;
+                      const currentBlocks = (() => {
+                        if (item.blocks && item.blocks.length > 0) return item.blocks;
+                        const parsed = parseArticleContentPayload({
+                          content: item.content,
+                          blocks: item.blocks,
+                          videos: item.videos,
+                        });
+                        if (parsed.blocks && parsed.blocks.length > 0) return parsed.blocks;
+                        const converted = convertPlainTextToBlocks(parsed.plainText || item.content);
+                        return converted.length > 0
+                          ? converted
+                          : [{ id: `blk-adm-${item.id}`, type: 'paragraph' as const, text: '' }];
+                      })();
+
+                      return (
+                        <div
+                          key={item.id}
+                          className={`border rounded-xl p-3 bg-white space-y-2 transition-all ${
+                            item.isFeatured
+                              ? 'border-amber-400 bg-amber-50/20'
+                              : 'border-slate-200'
+                          }`}
+                        >
+                          <div className="flex justify-between items-start gap-2">
+                            <input
+                              type="text"
+                              value={item.title}
+                              onChange={(e) => {
+                                const updated = [...draft.news];
+                                updated[idx] = { ...updated[idx], title: e.target.value };
+                                setDraft({ ...draft, news: updated });
+                              }}
+                              className="font-bold text-sm text-slate-900 border rounded px-2 py-1 w-full"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = draft.news.filter((_, i) => i !== idx);
+                                setDraft({ ...draft, news: updated });
+                                if (expandedNewsEditorId === item.id) {
+                                  setExpandedNewsEditorId(null);
+                                }
+                              }}
+                              className="text-red-500 hover:text-red-700 p-1 shrink-0 cursor-pointer"
+                              title="Xóa bài này"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={item.summary}
                             onChange={(e) => {
                               const updated = [...draft.news];
-                              updated[idx].title = e.target.value;
+                              updated[idx] = { ...updated[idx], summary: e.target.value };
                               setDraft({ ...draft, news: updated });
                             }}
-                            className="font-bold text-sm text-slate-900 border rounded px-2 py-1 w-full"
+                            className="w-full border rounded p-1.5 text-xs text-slate-700"
                           />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = draft.news.filter((_, i) => i !== idx);
-                              setDraft({ ...draft, news: updated });
-                            }}
-                            className="text-red-500 hover:text-red-700 p-1 shrink-0"
-                            title="Xóa bài này"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                        <textarea
-                          rows={2}
-                          value={item.summary}
-                          onChange={(e) => {
-                            const updated = [...draft.news];
-                            updated[idx].summary = e.target.value;
-                            setDraft({ ...draft, news: updated });
-                          }}
-                          className="w-full border rounded p-1.5 text-xs text-slate-700"
-                        />
 
-                        {/* External link settings if applicable */}
-                        <div className="bg-sky-50/70 border border-sky-200/80 rounded-lg p-2.5 space-y-1.5 text-xs">
-                          <div className="flex items-center justify-between">
-                            <label className="flex items-center space-x-1.5 font-bold text-sky-950 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(item.isExternalLink || item.externalUrl)}
-                                onChange={(e) => {
-                                  const updated = [...draft.news];
-                                  const checked = e.target.checked;
-                                  updated[idx].isExternalLink = checked;
-                                  if (!checked) {
-                                    updated[idx].externalUrl = undefined;
-                                    updated[idx].sourceName = undefined;
-                                  } else {
-                                    if (!updated[idx].sourceName) updated[idx].sourceName = 'Báo Đắk Lắk';
-                                  }
-                                  setDraft({ ...draft, news: updated });
-                                }}
-                                className="rounded text-sky-600 focus:ring-sky-500"
-                              />
-                              <span>Chia sẻ link bài báo / bài viết từ Internet</span>
-                            </label>
-                            {item.externalUrl && (
-                              <a
-                                href={item.externalUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-sky-700 hover:text-sky-900 font-bold text-[11px] underline flex items-center gap-1"
+                          {/* Expandable Multimedia Article Editor */}
+                          <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                <span className="font-bold text-emerald-950">
+                                  Nội dung chi tiết &amp; Video đa nền tảng
+                                </span>
+                                {newsVideos.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 bg-rose-100 text-rose-800 font-bold text-[10px] px-2 py-0.5 rounded-full">
+                                    <Video className="w-3 h-3" />
+                                    {newsVideos.length} Video
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedNewsEditorId(isExpanded ? null : item.id)
+                                }
+                                className="inline-flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
                               >
-                                Xem bài gốc ↗
-                              </a>
+                                <Edit3 className="w-3 h-3" />
+                                <span>
+                                  {isExpanded
+                                    ? 'Thu gọn trình soạn thảo'
+                                    : 'Soạn bài / Chèn Ảnh & Video'}
+                                </span>
+                              </button>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="space-y-3 pt-2 border-t border-emerald-200/70">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Chuyên mục
+                                    </label>
+                                    <select
+                                      value={item.category}
+                                      onChange={(e) => {
+                                        const cat = e.target.value as NewsItem['category'];
+                                        const labelMap: Record<NewsItem['category'], string> = {
+                                          'tin-tuc': 'Tin Tức Nhà Trường',
+                                          'thong-bao': 'Thông Báo Quan Trọng',
+                                          'hoat-dong': 'Hoạt Động Nổi Bật',
+                                          'chuyen-doi-so': 'Chuyển Đổi Số',
+                                        };
+                                        const updated = [...draft.news];
+                                        updated[idx] = {
+                                          ...updated[idx],
+                                          category: cat,
+                                          categoryLabel: labelMap[cat],
+                                        };
+                                        setDraft({ ...draft, news: updated });
+                                      }}
+                                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                                    >
+                                      <option value="tin-tuc">Tin Tức Nhà Trường</option>
+                                      <option value="thong-bao">Thông Báo Quan Trọng</option>
+                                      <option value="hoat-dong">Hoạt Động Nổi Bật</option>
+                                      <option value="chuyen-doi-so">Chuyển Đổi Số</option>
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Ngày đăng
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={item.date}
+                                      onChange={(e) => {
+                                        const updated = [...draft.news];
+                                        updated[idx] = { ...updated[idx], date: e.target.value };
+                                        setDraft({ ...draft, news: updated });
+                                      }}
+                                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Tác giả
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={item.author}
+                                      onChange={(e) => {
+                                        const updated = [...draft.news];
+                                        updated[idx] = { ...updated[idx], author: e.target.value };
+                                        setDraft({ ...draft, news: updated });
+                                      }}
+                                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      URL ảnh bìa ImageKit.io (https://...)
+                                    </label>
+                                    <input
+                                      type="url"
+                                      value={item.imageUrl}
+                                      onChange={(e) => {
+                                        const updated = [...draft.news];
+                                        updated[idx] = { ...updated[idx], imageUrl: e.target.value };
+                                        setDraft({ ...draft, news: updated });
+                                      }}
+                                      placeholder="https://ik.imagekit.io/..."
+                                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono bg-white"
+                                    />
+                                  </div>
+                                </div>
+
+                                <MultimediaArticleEditor
+                                  blocks={currentBlocks}
+                                  onChangeBlocks={(nextBlocks) => {
+                                    const updated = [...draft.news];
+                                    const nextPlain = extractPlainTextFromArticle({
+                                      blocks: nextBlocks,
+                                    });
+                                    const nextSerialized = serializeArticleContentPayload({
+                                      plainContent: nextPlain,
+                                      blocks: nextBlocks,
+                                    });
+                                    const nextVids = getAllVideosFromArticle({
+                                      blocks: nextBlocks,
+                                    });
+                                    const nextCover =
+                                      updated[idx].imageUrl?.trim() ||
+                                      (nextVids.length > 0
+                                        ? resolveSafePosterForVideos('', nextVids)
+                                        : updated[idx].imageUrl);
+                                    updated[idx] = {
+                                      ...updated[idx],
+                                      blocks: nextBlocks,
+                                      content: nextSerialized,
+                                      imageUrl: nextCover,
+                                    };
+                                    setDraft({ ...draft, news: updated });
+                                  }}
+                                />
+                              </div>
                             )}
                           </div>
-                          {(item.isExternalLink || item.externalUrl) && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                              <div>
-                                <label className="block text-[10px] font-bold text-sky-950 mb-0.5">
-                                  Link URL bài báo / Internet:
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="https://baodaklak.vn/..."
-                                  value={item.externalUrl || ''}
-                                  onChange={(e) => {
-                                    const updated = [...draft.news];
-                                    let val = e.target.value;
-                                    updated[idx].externalUrl = val;
-                                    updated[idx].isExternalLink = Boolean(val.trim());
-                                    setDraft({ ...draft, news: updated });
-                                  }}
-                                  className="w-full border border-sky-300 rounded px-2 py-1 text-xs bg-white text-slate-900"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-sky-950 mb-0.5">
-                                  Tên nguồn báo:
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="Báo Đắk Lắk, GD&TĐ..."
-                                  value={item.sourceName || ''}
-                                  onChange={(e) => {
-                                    const updated = [...draft.news];
-                                    updated[idx].sourceName = e.target.value;
-                                    setDraft({ ...draft, news: updated });
-                                  }}
-                                  className="w-full border border-sky-300 rounded px-2 py-1 text-xs bg-white text-slate-900"
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = [...draft.news];
-                              updated[idx].isFeatured = !updated[idx].isFeatured;
-                              setDraft({ ...draft, news: updated });
-                            }}
-                            className={`inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg transition-all ${
-                              item.isFeatured
-                                ? 'bg-amber-500 text-slate-950 border border-amber-600 shadow-2xs hover:bg-amber-600'
-                                : 'bg-slate-100 text-slate-600 border border-slate-300 hover:bg-slate-200'
-                            }`}
-                          >
-                            <Star
-                              className={`w-3.5 h-3.5 mr-1.5 ${
+                          {/* External link settings if applicable */}
+                          <div className="bg-sky-50/70 border border-sky-200/80 rounded-lg p-2.5 space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between">
+                              <label className="flex items-center space-x-1.5 font-bold text-sky-950 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(item.isExternalLink || item.externalUrl)}
+                                  onChange={(e) => {
+                                    const updated = [...draft.news];
+                                    const checked = e.target.checked;
+                                    updated[idx] = {
+                                      ...updated[idx],
+                                      isExternalLink: checked,
+                                      externalUrl: checked ? updated[idx].externalUrl : undefined,
+                                      sourceName: checked
+                                        ? updated[idx].sourceName || 'Báo Đắk Lắk'
+                                        : undefined,
+                                    };
+                                    setDraft({ ...draft, news: updated });
+                                  }}
+                                  className="rounded text-sky-600 focus:ring-sky-500"
+                                />
+                                <span>Chia sẻ link bài báo / bài viết từ Internet</span>
+                              </label>
+                              {item.externalUrl && (
+                                <a
+                                  href={item.externalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-sky-700 hover:text-sky-900 font-bold text-[11px] underline flex items-center gap-1"
+                                >
+                                  Xem bài gốc ↗
+                                </a>
+                              )}
+                            </div>
+                            {(item.isExternalLink || item.externalUrl) && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-sky-950 mb-0.5">
+                                    Link URL bài báo / Internet:
+                                  </label>
+                                  <input
+                                    type="text"
+                                    placeholder="https://baodaklak.vn/..."
+                                    value={item.externalUrl || ''}
+                                    onChange={(e) => {
+                                      const updated = [...draft.news];
+                                      const val = e.target.value;
+                                      updated[idx] = {
+                                        ...updated[idx],
+                                        externalUrl: val,
+                                        isExternalLink: Boolean(val.trim()),
+                                      };
+                                      setDraft({ ...draft, news: updated });
+                                    }}
+                                    className="w-full border border-sky-300 rounded px-2 py-1 text-xs bg-white text-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-sky-950 mb-0.5">
+                                    Tên nguồn báo:
+                                  </label>
+                                  <input
+                                    type="text"
+                                    placeholder="Báo Đắk Lắk, GD&TĐ..."
+                                    value={item.sourceName || ''}
+                                    onChange={(e) => {
+                                      const updated = [...draft.news];
+                                      updated[idx] = { ...updated[idx], sourceName: e.target.value };
+                                      setDraft({ ...draft, news: updated });
+                                    }}
+                                    className="w-full border border-sky-300 rounded px-2 py-1 text-xs bg-white text-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = [...draft.news];
+                                updated[idx] = {
+                                  ...updated[idx],
+                                  isFeatured: !updated[idx].isFeatured,
+                                };
+                                setDraft({ ...draft, news: updated });
+                              }}
+                              className={`inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg transition-all cursor-pointer ${
                                 item.isFeatured
-                                  ? 'fill-slate-950 text-slate-950'
-                                  : 'text-slate-400'
+                                  ? 'bg-amber-500 text-slate-950 border border-amber-600 shadow-2xs hover:bg-amber-600'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-300 hover:bg-slate-200'
                               }`}
-                            />
-                            <span>
-                              {item.isFeatured
-                                ? '★ Đang Ghim Nổi Bật Trang Chủ'
-                                : '☆ Ghim Lên Trang Chủ'}
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 mr-1.5 ${
+                                  item.isFeatured
+                                    ? 'fill-slate-950 text-slate-950'
+                                    : 'text-slate-400'
+                                }`}
+                              />
+                              <span>
+                                {item.isFeatured
+                                  ? '★ Đang Ghim Nổi Bật Trang Chủ'
+                                  : '☆ Ghim Lên Trang Chủ'}
+                              </span>
+                            </button>
+                            <span className="text-[11px] text-slate-500 font-medium">
+                              {item.date || 'Hôm nay'} • {item.categoryLabel || 'Tin Tức'}
                             </span>
-                          </button>
-                          <span className="text-[11px] text-slate-500 font-medium">
-                            {item.date || 'Hôm nay'} • {item.categoryLabel || 'Tin Tức'}
-                          </span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

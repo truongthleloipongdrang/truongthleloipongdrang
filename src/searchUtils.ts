@@ -7,6 +7,7 @@ import {
   SiteContent,
 } from './types';
 import { getActivityCategoryLabel, getGalleryCategoryLabel } from './mediaHelpers';
+import { extractPlainTextFromArticle } from './videoHelpers';
 
 export type SearchResultType = 'news' | 'activities' | 'gallery' | 'documents';
 
@@ -230,12 +231,18 @@ export function searchPublicSiteContent(
       const uidKey = `news:${item.id}`;
       if (seenKeys.has(uidKey)) continue;
 
+      const searchableBody = extractPlainTextFromArticle({
+        content: item.content,
+        blocks: item.blocks,
+        videos: item.videos,
+      });
+
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: item.title, weight: 30 },
         { text: item.categoryLabel, weight: 18 },
         { text: NEWS_CATEGORY_KEYWORDS[item.category] || item.category, weight: 12 },
         { text: item.summary, weight: 16 },
-        { text: item.content, weight: 10 },
+        { text: searchableBody, weight: 10 },
         { text: item.author, weight: 14 },
         { text: item.sourceName, weight: 12 },
         { text: item.date, weight: 4 },
@@ -248,7 +255,7 @@ export function searchPublicSiteContent(
           type: 'news',
           id: item.id,
           title: item.title,
-          description: buildMatchedExcerpt(item.summary, item.content, normalizedQuery),
+          description: buildMatchedExcerpt(item.summary, searchableBody, normalizedQuery),
           categoryLabel: item.categoryLabel || 'Tin Tức',
           date: item.date || '',
           imageUrl: item.imageUrl || undefined,
@@ -268,13 +275,18 @@ export function searchPublicSiteContent(
       if (seenKeys.has(uidKey)) continue;
 
       const resolvedCatLabel = item.categoryLabel || getActivityCategoryLabel(item.category);
+      const searchableBody = extractPlainTextFromArticle({
+        content: item.content,
+        blocks: item.blocks,
+        videos: item.videos,
+      });
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: item.title, weight: 30 },
         { text: resolvedCatLabel, weight: 20 },
         { text: ACTIVITY_CATEGORY_KEYWORDS[item.category] || item.category, weight: 14 },
         { text: 'hoạt động giáo dục', weight: 6 },
         { text: item.description, weight: 16 },
-        { text: item.content, weight: 10 },
+        { text: searchableBody, weight: 10 },
         { text: item.date, weight: 4 },
       ]);
 
@@ -285,7 +297,7 @@ export function searchPublicSiteContent(
           type: 'activities',
           id: item.id,
           title: item.title,
-          description: buildMatchedExcerpt(item.description, item.content, normalizedQuery),
+          description: buildMatchedExcerpt(item.description, searchableBody, normalizedQuery),
           categoryLabel: resolvedCatLabel,
           date: item.date || '',
           imageUrl: item.imageUrl || undefined,
@@ -347,11 +359,13 @@ export function searchPublicSiteContent(
       if (seenKeys.has(uidKey)) continue;
 
       const catLabel = resolveGalleryCategoryLabel(photo.category);
+      const isVideoItem = photo.mediaType === 'video' || Boolean(photo.video || photo.videoUrl);
       const score = scoreFieldsAgainstQuery(normalizedQuery, tokens, [
         { text: photo.title, weight: 28 },
         { text: catLabel, weight: 18 },
         { text: photo.category, weight: 12 },
-        { text: 'thư viện ảnh hình ảnh', weight: 8 },
+        { text: isVideoItem ? 'thư viện ảnh video clip phim' : 'thư viện ảnh hình ảnh', weight: 8 },
+        { text: photo.video?.platformLabel, weight: 10 },
         { text: photo.caption, weight: 15 },
         { text: photo.date, weight: 4 },
       ]);
@@ -364,10 +378,10 @@ export function searchPublicSiteContent(
           subType: 'photo',
           id: photo.id,
           title: photo.title,
-          description: buildMatchedExcerpt(photo.caption, undefined, normalizedQuery),
-          categoryLabel: catLabel,
+          description: buildMatchedExcerpt(photo.caption, photo.video?.caption, normalizedQuery),
+          categoryLabel: isVideoItem ? `Video • ${catLabel}` : catLabel,
           date: photo.date || '',
-          imageUrl: photo.imageUrl || undefined,
+          imageUrl: photo.imageUrl || photo.video?.thumbnailUrl || undefined,
           score,
           galleryItem: photo,
         });

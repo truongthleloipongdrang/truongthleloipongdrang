@@ -1,28 +1,33 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Newspaper,
   Search,
   Calendar,
   User,
   ChevronRight,
-  Filter,
   Edit,
   X,
-  Share2,
-  Clock,
   Star,
   PlusCircle,
   ExternalLink,
   Globe,
   Link2,
-  Sparkles,
   CheckCircle,
   FileText,
   AlertTriangle,
   RefreshCw,
+  Video as VideoIcon,
+  ArrowLeft,
 } from 'lucide-react';
-import { NewsItem, EditableCardPayload } from '../types';
+import { ArticleBlock, NewsItem, EditableCardPayload } from '../types';
 import { matchesVietnameseSearch } from '../searchUtils';
+import {
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  serializeArticleContentPayload,
+} from '../videoHelpers';
+import { RichArticleRenderer } from './RichArticleRenderer';
+import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 
 interface NewsSectionProps {
   newsList: NewsItem[];
@@ -88,6 +93,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
   const [sourceName, setSourceName] = useState('Báo Đắk Lắk');
   const [summary, setSummary] = useState('');
   const [content, setContent] = useState('');
+  const [articleBlocks, setArticleBlocks] = useState<ArticleBlock[]>([]);
   const [imageUrl, setImageUrl] = useState(PRESET_NEWS_IMAGES[0].url);
   const [author, setAuthor] = useState('Ban Truyền Thông TH Lê Lợi');
   const [date, setDate] = useState(() => {
@@ -98,6 +104,13 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
     return `${d}/${m}/${y}`;
   });
   const [isFeatured, setIsFeatured] = useState<boolean>(false);
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (selectedNews && readerScrollRef.current) {
+      readerScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedNews?.id]);
 
   const categories = [
     { id: 'all', label: 'Tất Cả' },
@@ -108,10 +121,15 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
   ];
 
   const filteredNews = newsList.filter((item) => {
+    const searchableBody = extractPlainTextFromArticle({
+      content: item.content,
+      blocks: item.blocks,
+      videos: item.videos,
+    });
     const matchesSearch = matchesVietnameseSearch(searchTerm, [
       item.title,
       item.summary,
-      item.content,
+      searchableBody,
       item.categoryLabel,
       item.author,
       item.sourceName,
@@ -140,12 +158,20 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
     ? filteredNews.filter((item) => item.id !== featured.id)
     : filteredNews;
 
+  const relatedNews = selectedNews
+    ? [
+        ...newsList.filter((n) => n.id !== selectedNews.id && n.category === selectedNews.category),
+        ...newsList.filter((n) => n.id !== selectedNews.id && n.category !== selectedNews.category),
+      ].slice(0, 3)
+    : [];
+
   const handleResetForm = () => {
     setTitle('');
     setExternalUrl('');
     setSourceName('Báo Đắk Lắk');
     setSummary('');
     setContent('');
+    setArticleBlocks([]);
     setImageUrl(PRESET_NEWS_IMAGES[0].url);
     setIsFeatured(false);
     setSubmitError('');
@@ -179,7 +205,10 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
     };
 
     const finalSummary = summary.trim() || trimmedTitle;
-    const finalContent = content.trim() || finalSummary;
+    const serializedBody =
+      postMode === 'internal' && articleBlocks.length > 0
+        ? serializeArticleContentPayload({ plainContent: content, blocks: articleBlocks })
+        : content.trim() || finalSummary;
 
     const newNewsItem: Omit<NewsItem, 'id'> = {
       title: trimmedTitle,
@@ -187,7 +216,8 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       categoryLabel:
         categoryLabels[category] || (postMode === 'external' ? 'Tin Báo Chí' : 'Tin Tức'),
       summary: finalSummary,
-      content: finalContent,
+      content: serializedBody,
+      ...(postMode === 'internal' && articleBlocks.length > 0 ? { blocks: articleBlocks } : {}),
       imageUrl: imageUrl.trim() || PRESET_NEWS_IMAGES[0].url,
       date: date.trim() || new Date().toLocaleDateString('vi-VN'),
       author:
@@ -362,6 +392,20 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                   <span>Tin từ {featured.sourceName || 'Internet'}</span>
                 </div>
               )}
+              {(() => {
+                const featVideos = getAllVideosFromArticle({
+                  content: featured.content,
+                  blocks: featured.blocks,
+                  videos: featured.videos,
+                });
+                if (featVideos.length === 0) return null;
+                return (
+                  <div className="absolute bottom-4 left-4 bg-red-600/95 text-white text-xs font-bold px-3 py-1 rounded-full backdrop-blur-xs flex items-center gap-1.5 shadow">
+                    <VideoIcon className="w-3.5 h-3.5" />
+                    <span>{featVideos.length > 1 ? `${featVideos.length} Video` : 'Có Video'}</span>
+                  </div>
+                );
+              })()}
             </div>
             <div className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-between space-y-4">
               <div className="space-y-3">
@@ -498,16 +542,32 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                     <span>GHIM TRANG CHỦ</span>
                   </span>
                 )}
-                <div className="absolute bottom-2 left-2 flex items-center gap-1.5 flex-wrap">
-                  <span className="bg-emerald-900/90 text-white text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded backdrop-blur-xs">
-                    {news.categoryLabel}
-                  </span>
-                  {news.sourceName && (
-                    <span className="bg-sky-900/90 text-sky-200 text-[10px] font-bold px-2 py-0.5 rounded backdrop-blur-xs flex items-center gap-1">
-                      <Globe className="w-2.5 h-2.5 text-sky-300" />
-                      {news.sourceName}
+                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="bg-emerald-900/90 text-white text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded backdrop-blur-xs">
+                      {news.categoryLabel}
                     </span>
-                  )}
+                    {news.sourceName && (
+                      <span className="bg-sky-900/90 text-sky-200 text-[10px] font-bold px-2 py-0.5 rounded backdrop-blur-xs flex items-center gap-1">
+                        <Globe className="w-2.5 h-2.5 text-sky-300" />
+                        {news.sourceName}
+                      </span>
+                    )}
+                  </div>
+                  {(() => {
+                    const cardVideos = getAllVideosFromArticle({
+                      content: news.content,
+                      blocks: news.blocks,
+                      videos: news.videos,
+                    });
+                    if (cardVideos.length === 0) return null;
+                    return (
+                      <span className="bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded backdrop-blur-xs inline-flex items-center gap-1 shadow-xs">
+                        <VideoIcon className="w-3 h-3" />
+                        <span>{cardVideos.length > 1 ? `${cardVideos.length} Video` : 'Video'}</span>
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -579,95 +639,202 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
         </div>
       )}
 
-      {/* 5. Reader Modal for Full Article View */}
+      {/* 5. Modern Editorial Reader Modal for Full Article View */}
       {selectedNews && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="relative h-64 sm:h-80 overflow-hidden shrink-0">
-              <img
-                src={selectedNews.imageUrl}
-                alt={selectedNews.title}
-                className="w-full h-full object-cover"
-              />
-              <button
-                onClick={() => onSelectNews(null)}
-                className="absolute top-4 right-4 bg-slate-900/70 hover:bg-slate-900 text-white p-2 rounded-full transition-colors cursor-pointer"
+        <div
+          onClick={() => onSelectNews(null)}
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-0 sm:p-5 animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white sm:rounded-3xl shadow-2xl border border-slate-200 max-w-4xl w-full h-full sm:h-auto sm:max-h-[93vh] flex flex-col overflow-hidden"
+          >
+            {/* Sticky Editorial Top Bar with Breadcrumb & Close */}
+            <div className="px-4 sm:px-6 py-3 bg-white/95 backdrop-blur-xs border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <nav
+                aria-label="Đường dẫn chuyên mục"
+                className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0 overflow-hidden"
               >
-                <X className="w-5 h-5" />
-              </button>
-              <div className="absolute bottom-4 left-4 flex items-center gap-2">
-                <span className="bg-emerald-800 text-white text-xs font-bold px-3 py-1 rounded-lg shadow">
+                <button
+                  type="button"
+                  onClick={() => onSelectNews(null)}
+                  className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-900 shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Tin tức</span>
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                <span className="font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md truncate">
                   {selectedNews.categoryLabel}
                 </span>
                 {selectedNews.sourceName && (
-                  <span className="bg-sky-800 text-white text-xs font-bold px-3 py-1 rounded-lg shadow flex items-center gap-1.5">
-                    <Globe className="w-3 h-3 text-sky-300" />
-                    {selectedNews.sourceName}
-                  </span>
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 hidden sm:inline shrink-0" />
+                    <span className="hidden sm:inline-flex items-center gap-1 text-sky-700 font-semibold truncate">
+                      <Globe className="w-3 h-3" />
+                      {selectedNews.sourceName}
+                    </span>
+                  </>
                 )}
-              </div>
-            </div>
+              </nav>
 
-            <div className="p-6 sm:p-8 overflow-y-auto space-y-4">
-              <div className="flex items-center text-xs text-slate-500 space-x-3">
-                <span className="flex items-center">
-                  <Calendar className="w-4 h-4 mr-1 text-emerald-600" />
-                  {selectedNews.date}
-                </span>
-                <span>•</span>
-                <span className="flex items-center">
-                  <User className="w-4 h-4 mr-1 text-emerald-600" />
-                  {selectedNews.author}
-                </span>
-              </div>
-
-              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
-                {selectedNews.title}
-              </h2>
-
-              {/* Callout box if this is an external article from internet/newspaper */}
-              {selectedNews.externalUrl && (
-                <div className="bg-gradient-to-r from-sky-50 to-blue-50 border border-sky-200 rounded-2xl p-4 sm:p-5 space-y-3">
-                  <div className="flex items-start justify-between gap-3 flex-col sm:flex-row sm:items-center">
-                    <div>
-                      <div className="flex items-center space-x-2 text-sky-900 font-extrabold text-xs uppercase tracking-wider">
-                        <Globe className="w-4 h-4 text-sky-600" />
-                        <span>Bài Viết Được Chia Sẻ Từ Internet</span>
-                      </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        Nguồn báo: <strong className="text-slate-800">{selectedNews.sourceName || 'Trang báo điện tử'}</strong>
-                      </p>
-                    </div>
-
-                    <a
-                      href={selectedNews.externalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white font-extrabold px-4 py-2 rounded-xl text-xs transition-colors shadow-md shrink-0"
-                    >
-                      <span>Đọc bài gốc trên {selectedNews.sourceName || 'trang báo'}</span>
-                      <ExternalLink className="w-3.5 h-3.5 ml-1.5" />
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              <p className="text-sm font-semibold text-slate-700 bg-slate-50 p-4 rounded-xl border-l-4 border-emerald-600 italic">
-                {selectedNews.summary}
-              </p>
-
-              <div className="text-sm text-slate-800 leading-relaxed space-y-3 whitespace-pre-line pt-2">
-                {selectedNews.content || selectedNews.summary}
-              </div>
-            </div>
-
-            <div className="bg-slate-50 border-t border-slate-100 px-6 py-3 flex items-center justify-between text-xs text-slate-500 shrink-0">
-              <span>Trường Tiểu Học Lê Lợi - Pơng Drang</span>
               <button
+                type="button"
                 onClick={() => onSelectNews(null)}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-1.5 rounded-lg cursor-pointer"
+                aria-label="Đóng bài viết"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer"
               >
-                Đóng
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Editorial Article Column */}
+            <div ref={readerScrollRef} className="overflow-y-auto flex-1">
+              <article className="max-w-3xl mx-auto px-4 sm:px-8 py-6 sm:py-9 space-y-6">
+                {/* Headline & Meta */}
+                <header className="space-y-4">
+                  <h2 className="text-2xl sm:text-[32px] font-black text-slate-900 leading-[1.24] tracking-tight break-words">
+                    {selectedNews.title}
+                  </h2>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500 pb-4 border-b border-slate-200">
+                    <span className="inline-flex items-center font-semibold text-slate-700">
+                      <Calendar className="w-4 h-4 mr-1.5 text-emerald-600" />
+                      {selectedNews.date}
+                    </span>
+                    <span className="inline-flex items-center font-semibold text-slate-700">
+                      <User className="w-4 h-4 mr-1.5 text-emerald-600" />
+                      {selectedNews.author}
+                    </span>
+                    {(() => {
+                      const vidCount = getAllVideosFromArticle({
+                        content: selectedNews.content,
+                        blocks: selectedNews.blocks,
+                        videos: selectedNews.videos,
+                      }).length;
+                      if (vidCount === 0) return null;
+                      return (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 px-2.5 py-0.5 rounded-full">
+                          <VideoIcon className="w-3.5 h-3.5" />
+                          <span>{vidCount} video trong bài</span>
+                        </span>
+                      );
+                    })()}
+                  </div>
+                </header>
+
+                {/* Opening Summary / Sapo */}
+                {selectedNews.summary && (
+                  <p className="text-[15px] sm:text-[17px] font-semibold text-slate-800 bg-emerald-50/55 px-4 sm:px-5 py-4 rounded-2xl border-l-4 border-emerald-700 leading-relaxed">
+                    {selectedNews.summary}
+                  </p>
+                )}
+
+                {/* External newspaper callout if applicable */}
+                {selectedNews.externalUrl && (
+                  <div className="bg-gradient-to-r from-sky-50 to-blue-50 border border-sky-200 rounded-2xl p-4 sm:p-5">
+                    <div className="flex items-start justify-between gap-3 flex-col sm:flex-row sm:items-center">
+                      <div>
+                        <div className="flex items-center space-x-2 text-sky-900 font-extrabold text-xs uppercase tracking-wider">
+                          <Globe className="w-4 h-4 text-sky-600" />
+                          <span>Bài Viết Được Chia Sẻ Từ Internet</span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Nguồn báo:{' '}
+                          <strong className="text-slate-800">
+                            {selectedNews.sourceName || 'Trang báo điện tử'}
+                          </strong>
+                        </p>
+                      </div>
+
+                      <a
+                        href={selectedNews.externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-sm shrink-0"
+                      >
+                        <span>Đọc bài gốc trên {selectedNews.sourceName || 'trang báo'}</span>
+                        <ExternalLink className="w-3.5 h-3.5 ml-1.5" />
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {/* Main Cover Image with Clean Proportions */}
+                {selectedNews.imageUrl && (
+                  <figure className="space-y-2">
+                    <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 shadow-xs">
+                      <img
+                        src={selectedNews.imageUrl}
+                        alt={selectedNews.title}
+                        className="w-full max-h-[460px] object-cover mx-auto"
+                      />
+                    </div>
+                    {selectedNews.imageCaption && (
+                      <figcaption className="text-center text-xs text-slate-500 italic px-2">
+                        {selectedNews.imageCaption}
+                      </figcaption>
+                    )}
+                  </figure>
+                )}
+
+                {/* Rich Multimedia Body (paragraphs, subheadings, lists, ImageKit photos, 16:9 & 9:16 videos) */}
+                <RichArticleRenderer
+                  content={selectedNews.content || selectedNews.summary}
+                  blocks={selectedNews.blocks}
+                  videos={selectedNews.videos}
+                />
+
+                {/* Related News Section */}
+                {relatedNews.length > 0 && (
+                  <section className="pt-8 mt-8 border-t border-slate-200 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                        <span className="w-1.5 h-5 rounded-full bg-emerald-700 inline-block" />
+                        <span>Tin tức liên quan</span>
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      {relatedNews.map((rel) => (
+                        <button
+                          key={rel.id}
+                          type="button"
+                          onClick={() => onSelectNews(rel)}
+                          className="text-left group bg-slate-50 hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-300 rounded-2xl overflow-hidden transition-all flex flex-col cursor-pointer"
+                        >
+                          <div className="h-32 w-full overflow-hidden bg-slate-200">
+                            <img
+                              src={rel.imageUrl}
+                              alt={rel.title}
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                          </div>
+                          <div className="p-3 space-y-1 flex-1">
+                            <div className="text-[10px] font-bold text-emerald-700">
+                              {rel.categoryLabel} • {rel.date}
+                            </div>
+                            <div className="text-xs font-bold text-slate-900 group-hover:text-emerald-800 line-clamp-2 leading-snug">
+                              {rel.title}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </article>
+            </div>
+
+            {/* Footer */}
+            <div className="bg-slate-50 border-t border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between text-xs text-slate-500 shrink-0">
+              <span className="truncate">Trường Tiểu Học Lê Lợi — Xã Pơng Drang, Đắk Lắk</span>
+              <button
+                type="button"
+                onClick={() => onSelectNews(null)}
+                className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2 rounded-xl cursor-pointer shrink-0"
+              >
+                Đóng bài viết
               </button>
             </div>
           </div>
@@ -873,24 +1040,28 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 />
               </div>
 
-              {/* Full Content (optional if external) */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                  Nội dung chi tiết {postMode === 'external' ? '(Trích đoạn / Tùy chọn)' : '(Toàn văn)'}
-                </label>
-                <textarea
-                  rows={4}
-                  disabled={isSubmitting}
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  placeholder={
-                    postMode === 'external'
-                      ? 'Dán một số đoạn trích quan trọng từ bài báo nếu muốn người đọc xem trước...'
-                      : 'Nhập toàn bộ nội dung bài viết...'
-                  }
-                  className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white rounded-xl px-3.5 py-2 text-xs text-slate-900 leading-relaxed"
+              {/* Full Content / Multimedia Block Editor */}
+              {postMode === 'internal' ? (
+                <MultimediaArticleEditor
+                  blocks={articleBlocks}
+                  onChangeBlocks={setArticleBlocks}
+                  label="Nội dung chi tiết bài viết (Đoạn văn, Hình ảnh, Video)"
                 />
-              </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                    Nội dung chi tiết (Trích đoạn / Tùy chọn)
+                  </label>
+                  <textarea
+                    rows={4}
+                    disabled={isSubmitting}
+                    value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                    placeholder="Dán một số đoạn trích quan trọng từ bài báo nếu muốn người đọc xem trước..."
+                    className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white rounded-xl px-3.5 py-2 text-xs text-slate-900 leading-relaxed"
+                  />
+                </div>
+              )}
 
               {/* Image URL & Presets */}
               <div>
