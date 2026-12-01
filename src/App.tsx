@@ -32,6 +32,7 @@ import {
   StudentRecord,
   StudentResultRecord,
   AdminTabKey,
+  DataSyncStatus,
 } from './types';
 import { deduplicateStudents } from './studentExcelHelper';
 import {
@@ -67,6 +68,7 @@ import {
 // Modals
 import { EditCardModal } from './components/EditCardModal';
 import { AdminModal } from './components/AdminModal';
+import type { InitialEditorialEditTarget } from './components/AdminEditorialContentManager';
 import { MemberLoginModal } from './components/MemberLoginModal';
 import { AdmissionsSummaryModal } from './components/AdmissionsSummaryModal';
 import { TeacherContentModal } from './components/TeacherContentModal';
@@ -80,6 +82,8 @@ import {
 } from './rbacTypes';
 import {
   ActorResolutionOptions,
+  classifyFirestoreError,
+  deleteEditorialNewsItem,
   fetchCurrentUserRoleRecord,
   fetchPublishedGranularContent,
   saveEditorialNewsItem,
@@ -87,17 +91,19 @@ import {
   saveEditorialGalleryItem,
   saveEditorialDocumentItem,
 } from './rbacStore';
-import { ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { ShieldCheck, CheckCircle2, AlertTriangle, RefreshCw, X } from 'lucide-react';
 import {
   getStoredRegistrations,
   ADMISSIONS_UPDATE_EVENT,
   initAdmissionsSync,
+  syncAdmissionsWithFirestore,
 } from './admissionsStorage';
 import {
   getStoredFeedback,
   FEEDBACK_UPDATE_EVENT,
   NEW_FEEDBACK_NOTIFICATION_EVENT,
   initFeedbackSync,
+  syncFeedbackWithFirestore,
 } from './feedbackStorage';
 
 function mergeGranularBundleOntoContent(
@@ -319,6 +325,13 @@ export default function App() {
     undefined
   );
   const [granularBundle, setGranularBundle] = useState<GranularPublicBundle | null>(null);
+  const [publicSyncStatus, setPublicSyncStatus] = useState<DataSyncStatus>(() =>
+    !isTrustedPreviewEnvironment() && isFirebaseConfigured() ? 'loading' : 'loaded'
+  );
+  const [publicSyncError, setPublicSyncError] = useState<string | null>(null);
+  const [pendingEditorialEditTarget, setPendingEditorialEditTarget] =
+    useState<InitialEditorialEditTarget | null>(null);
+  const lastPublicRefreshAtRef = useRef<number>(0);
 
   const refreshPublishedGranularContent = useCallback(
     async (options?: { throwOnError?: boolean }) => {
@@ -326,8 +339,21 @@ export default function App() {
       try {
         const bundle = await fetchPublishedGranularContent();
         setGranularBundle(bundle);
+        setPublicSyncError(null);
+        setPublicSyncStatus('loaded');
+        lastPublicRefreshAtRef.current = Date.now();
       } catch (err) {
-        console.warn('Không tải được nội dung phân quyền từ Firestore:', err);
+        const classified = classifyFirestoreError(err);
+        console.warn('Không tải được nội dung phân quyền từ Firestore:', classified.message);
+        // KHÔNG xóa granularBundle hiện có khi lỗi mạng / 403 / lỗi Firebase
+        setPublicSyncStatus(
+          classified.code === 'offline'
+            ? 'offline'
+            : classified.code === 'permission_denied'
+            ? 'permission_denied'
+            : 'firebase_error'
+        );
+        setPublicSyncError(classified.message);
         if (options?.throwOnError) {
           throw err;
         }
@@ -468,11 +494,51 @@ export default function App() {
   const [editCardData, setEditCardData] = useState<EditableCardPayload | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [adminNotice, setAdminNotice] = useState<string | null>(null);
+  const adminNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearAdminNotice = useCallback(() => {
+    if (adminNoticeTimerRef.current) {
+      clearTimeout(adminNoticeTimerRef.current);
+      adminNoticeTimerRef.current = null;
+    }
+    setAdminNotice(null);
+  }, []);
+
+  /**
+   * Hiển thị thông báo quản trị có kiểm soát vòng đời:
+   * - Khi `sticky: true` (ví dụ đang lưu lên Firebase), KHÔNG tự động ẩn trước khi thao tác kết thúc.
+   * - Khi thao tác hoàn tất, hủy bộ hẹn giờ cũ trước khi đặt thời gian tự ẩn mới.
+   */
+  const showAdminNotice = useCallback(
+    (message: string, options?: { sticky?: boolean; durationMs?: number }) => {
+      if (adminNoticeTimerRef.current) {
+        clearTimeout(adminNoticeTimerRef.current);
+        adminNoticeTimerRef.current = null;
+      }
+      setAdminNotice(message);
+      if (!options?.sticky) {
+        const duration = options?.durationMs ?? (message.startsWith('❌') ? 7000 : 4500);
+        adminNoticeTimerRef.current = setTimeout(() => {
+          setAdminNotice(null);
+          adminNoticeTimerRef.current = null;
+        }, duration);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (adminNoticeTimerRef.current) {
+        clearTimeout(adminNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   // Hidden admin button toggle state (Ctrl + K)
   const [showAdminButton, setShowAdminButton] = useState<boolean>(false);
 
-  // Hàm đăng xuất thống nhất cho Quản trị viên
+  // Hàm đăng xuất thống nhất cho Quản trị viên (dọn sạch cache dữ liệu nhạy cảm trên máy dùng chung)
   const handleAdminLogout = () => {
     logoutOnline();
     // Tăng phiên bản phiên làm việc để vô hiệu hóa mọi yêu cầu bất đồng bộ đang chạy (tránh dữ liệu cũ quay lại)
@@ -486,10 +552,18 @@ export default function App() {
     setPrivateStudentsError(null);
     setShowAdminButton(false);
     setIsAdminModalOpen(false);
+    setPendingEditorialEditTarget(null);
     setEditCardData(null);
     setIsEditModalOpen(false);
-    setAdminNotice('Đã đăng xuất an toàn khỏi chế độ quản trị.');
-    setTimeout(() => setAdminNotice(null), 3000);
+    // Dọn sạch bộ nhớ đệm nhạy cảm (tuyển sinh, góp ý) khi quản trị viên đăng xuất
+    try {
+      window.dispatchEvent(new Event('th_leloi_admin_logout'));
+      localStorage.removeItem('th_leloi_admissions_registrations_v2');
+      localStorage.removeItem('th_leloi_deleted_admission_ids');
+      localStorage.removeItem('th_leloi_feedback_submissions');
+      localStorage.removeItem('th_leloi_deleted_feedback_ids');
+    } catch {}
+    showAdminNotice('Đã đăng xuất an toàn khỏi chế độ quản trị.', { durationMs: 3500 });
   };
 
   // Đọc danh sách học sinh riêng tư từ Firebase (chỉ khi có phiên quản trị hợp lệ)
@@ -673,59 +747,98 @@ export default function App() {
     initFeedbackSync();
   }, []);
 
+  // Đồng bộ tức thì số hồ sơ tuyển sinh & ý kiến đóng góp ngay khi Quản trị viên đăng nhập (cập nhật ngay 2 nút thông báo trên đầu trang)
+  useEffect(() => {
+    if (isTrustedPreviewEnvironment() || isPreviewMode) return;
+    if (!isAdmin) return;
+    void syncAdmissionsWithFirestore(false).catch(() => {});
+    void syncFeedbackWithFirestore(false).catch(() => {});
+  }, [isAdmin, isPreviewMode]);
+
   // SEO update on navigation
   useEffect(() => {
     updatePageSeo(currentSection);
   }, [currentSection]);
 
-  // Public visitors always read the live Firestore document when configured.
-  // Local drafts can never override published data for anonymous users.
-  // BẢO VỆ CHẾ ĐỘ XEM TRƯỚC: Tuyệt đối không đọc Firestore production trong môi trường xem trước AI Studio
-  useEffect(() => {
-    if (isTrustedPreviewEnvironment()) {
-      return;
-    }
-    let active = true;
-    (isFirebaseConfigured() ? loadOnlineContent() : fetchRemoteSiteContent()).then((remoteData) => {
-      if (!active || !remoteData || !remoteData.schoolInfo) return;
-      if (!isFirebaseConfigured() && !confirmRemotePublished(remoteData as SiteContent)) {
-        // Local admin edits have not yet reached the deployed public JSON.
+  // Hàm tải nội dung công khai từ Cloud Firestore (hoặc JSON dự phòng khi chưa cấu hình Firebase)
+  // - KHÔNG hồi sinh bài tin tức/hoạt động mặc định đã bị xóa trên Firebase Production
+  // - KHÔNG xóa dữ liệu đang hiển thị khi gặp lỗi mạng / 403 / lỗi máy chủ
+  const reloadLivePublicContent = useCallback(async () => {
+    if (isTrustedPreviewEnvironment()) return;
+    const usingFirebase = isFirebaseConfigured();
+    try {
+      const remoteData = usingFirebase
+        ? await loadOnlineContent()
+        : await fetchRemoteSiteContent();
+
+      if (!remoteData || !remoteData.schoolInfo) {
+        if (usingFirebase) {
+          setPublicSyncStatus((prev) => (prev === 'loading' ? 'empty' : prev));
+        }
         return;
       }
+      if (!usingFirebase && !confirmRemotePublished(remoteData as SiteContent)) {
+        return;
+      }
+
       const remoteSchoolInfo = remoteData.schoolInfo;
-      setContent((prev) => {
-        let mergedNews = remoteData.news || prev.news;
-        if (Array.isArray(prev.news) && Array.isArray(remoteData.news)) {
-          const remoteNewsIds = new Set(remoteData.news.map((n: any) => n.id));
-          const localOnlyNews = prev.news.filter(
-            (n: any) => !remoteNewsIds.has(n.id) && String(n.id).startsWith('news-')
-          );
-          if (localOnlyNews.length > 0) {
-            mergedNews = [...localOnlyNews, ...remoteData.news];
-          }
-        }
-        return {
-          ...prev,
-          ...remoteData,
-          news: mergedNews,
-          galleryAlbums: Array.isArray(remoteData.galleryAlbums)
-            ? remoteData.galleryAlbums
-            : (prev.galleryAlbums || []),
-          // Giữ tách biệt tuyệt đối: publicContent không bao giờ chứa hoặc ghi đè danh sách học sinh riêng tư
-          students: [],
-          schoolInfo: {
-            ...prev.schoolInfo,
-            ...remoteSchoolInfo,
-            stats: {
-              ...prev.schoolInfo.stats,
-              ...(remoteSchoolInfo.stats || {}),
-            },
+      setContent((prev) => ({
+        ...prev,
+        ...remoteData,
+        // Trên Firebase Production: danh sách news/activities từ siteData/publicContent là nguồn chuẩn,
+        // tuyệt đối không tự trộn ngược lại bài mẫu `news-*` cũ từ localStorage/INITIAL_SITE_CONTENT.
+        news: Array.isArray(remoteData.news) ? remoteData.news : prev.news,
+        activities: Array.isArray(remoteData.activities) ? remoteData.activities : prev.activities,
+        gallery: Array.isArray(remoteData.gallery) ? remoteData.gallery : prev.gallery,
+        galleryAlbums: Array.isArray(remoteData.galleryAlbums)
+          ? remoteData.galleryAlbums
+          : prev.galleryAlbums || [],
+        // Giữ tách biệt tuyệt đối: publicContent không bao giờ chứa hoặc ghi đè danh sách học sinh riêng tư
+        students: [],
+        schoolInfo: {
+          ...prev.schoolInfo,
+          ...remoteSchoolInfo,
+          stats: {
+            ...prev.schoolInfo.stats,
+            ...(remoteSchoolInfo.stats || {}),
           },
-        };
-      });
-    }).catch((error) => console.error('Không tải được dữ liệu trực tuyến:', error));
-    return () => { active = false; };
+        },
+      }));
+      setPublicSyncStatus('loaded');
+      setPublicSyncError(null);
+      lastPublicRefreshAtRef.current = Date.now();
+    } catch (error) {
+      const classified = classifyFirestoreError(error);
+      console.error('Không tải được dữ liệu trực tuyến:', classified.message);
+      setPublicSyncStatus(
+        classified.code === 'offline'
+          ? 'offline'
+          : classified.code === 'permission_denied'
+          ? 'permission_denied'
+          : 'firebase_error'
+      );
+      setPublicSyncError(classified.message);
+    }
   }, []);
+
+  // Tải nội dung công khai khi mở website
+  useEffect(() => {
+    if (isTrustedPreviewEnvironment()) return;
+    void reloadLivePublicContent();
+  }, [reloadLivePublicContent]);
+
+  // Đồng bộ nhẹ giữa các trình duyệt/tab khi người dùng quay lại tab (chống spam đọc Firestore, giãn cách >= 60 giây)
+  useEffect(() => {
+    if (isTrustedPreviewEnvironment() || !isFirebaseConfigured()) return;
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastPublicRefreshAtRef.current < 60000) return;
+      void reloadLivePublicContent();
+      void refreshPublishedGranularContent();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+  }, [reloadLivePublicContent, refreshPublishedGranularContent]);
 
   // Keyboard shortcut Ctrl+K or Cmd+K to toggle admin button visibility and modal
   useEffect(() => {
@@ -855,8 +968,47 @@ export default function App() {
     }
   }, []);
 
-  // Open the card editor for ANY card
+  // Open the card editor for ANY card — ưu tiên mở trình biên tập đa phương tiện đầy đủ nếu là bài đăng giáo viên trên Firestore
   const handleOpenEditCard = (payload: EditableCardPayload) => {
+    if (!isPreviewMode && payload.itemId && granularBundle) {
+      if (
+        payload.sectionKey === 'news' &&
+        granularBundle.newsItems.some((n) => n.id === payload.itemId)
+      ) {
+        setPendingEditorialEditTarget({ kind: 'news', id: payload.itemId });
+        setAdminInitialTab('editorial_posts');
+        setIsAdminModalOpen(true);
+        return;
+      }
+      if (
+        payload.sectionKey === 'activities' &&
+        granularBundle.activityItems.some((a) => a.id === payload.itemId)
+      ) {
+        setPendingEditorialEditTarget({ kind: 'activities', id: payload.itemId });
+        setAdminInitialTab('editorial_posts');
+        setIsAdminModalOpen(true);
+        return;
+      }
+      if (
+        payload.sectionKey === 'gallery' &&
+        granularBundle.galleryItems.some((g) => g.id === payload.itemId)
+      ) {
+        setPendingEditorialEditTarget({ kind: 'gallery', id: payload.itemId });
+        setAdminInitialTab('editorial_posts');
+        setIsAdminModalOpen(true);
+        return;
+      }
+      if (
+        payload.sectionKey === 'documents' &&
+        granularBundle.documentItems.some((d) => d.id === payload.itemId)
+      ) {
+        setPendingEditorialEditTarget({ kind: 'documents', id: payload.itemId });
+        setAdminInitialTab('editorial_posts');
+        setIsAdminModalOpen(true);
+        return;
+      }
+    }
+
     setEditCardData(payload);
     setIsEditModalOpen(true);
   };
@@ -1040,7 +1192,9 @@ export default function App() {
                 ? updatedCard.extraField4Value.trim()
                 : (updatedCard.sourceName ?? existingGranularNews.sourceName ?? '').trim();
             const nextContentText = updatedCard.content || existingGranularNews.content;
-            setAdminNotice('⏳ Đang cập nhật trực tiếp bài viết giáo viên trên Cloud Firestore...');
+            showAdminNotice('⏳ Đang cập nhật trực tiếp bài viết giáo viên trên Cloud Firestore...', {
+              sticky: true,
+            });
             void saveEditorialNewsItem(
               {
                 title: updatedCard.title || existingGranularNews.title,
@@ -1051,6 +1205,8 @@ export default function App() {
                     ? `${nextContentText.slice(0, 180)}...`
                     : nextContentText,
                 content: nextContentText,
+                blocks: existingGranularNews.blocks,
+                videos: existingGranularNews.videos,
                 date: updatedCard.extraField1Value || existingGranularNews.date,
                 author: updatedCard.extraField2Value || existingGranularNews.author,
                 imageUrl: updatedCard.imageUrl || existingGranularNews.imageUrl,
@@ -1068,14 +1224,13 @@ export default function App() {
             )
               .then(async () => {
                 await refreshPublishedGranularContent({ throwOnError: true });
-                setAdminNotice(
+                showAdminNotice(
                   `✅ Đã lưu và xác minh trực tiếp bài viết "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
-                setAdminNotice(`❌ CHƯA lưu bài viết giáo viên lên Firestore: ${e?.message || e}`)
+                showAdminNotice(`❌ CHƯA lưu bài viết giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1123,7 +1278,9 @@ export default function App() {
               updatedCard.category || existingGranularActivity.category
             );
             const nextCategoryLabel = getCanonicalActivityCategoryLabel(nextCategory);
-            setAdminNotice('⏳ Đang cập nhật trực tiếp hoạt động giáo viên trên Cloud Firestore...');
+            showAdminNotice('⏳ Đang cập nhật trực tiếp hoạt động giáo viên trên Cloud Firestore...', {
+              sticky: true,
+            });
             void saveEditorialActivityItem(
               {
                 title: updatedCard.title || existingGranularActivity.title,
@@ -1149,14 +1306,13 @@ export default function App() {
             )
               .then(async () => {
                 await refreshPublishedGranularContent({ throwOnError: true });
-                setAdminNotice(
+                showAdminNotice(
                   `✅ Đã lưu và xác minh trực tiếp hoạt động "${updatedCard.title}" (${nextCategoryLabel}) trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
-                setAdminNotice(`❌ CHƯA lưu hoạt động giáo viên lên Firestore: ${e?.message || e}`)
+                showAdminNotice(`❌ CHƯA lưu hoạt động giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1166,7 +1322,7 @@ export default function App() {
               updatedCard.category || a.category
             );
             const nextCategoryLabel = getCanonicalActivityCategoryLabel(nextCategory);
-            const { rawCategoryLabel: _clearedRaw, ...rest } = a;
+            const { rawCategoryLabel: _clearedRaw, rawInvalidCategory: _clearedInvalid, ...rest } = a;
             return {
               ...rest,
               title: updatedCard.title,
@@ -1325,16 +1481,15 @@ export default function App() {
           );
           if (isPreviewMode) {
             setPrivateStudents(updatedStudents);
-            setAdminNotice(`[Xem trước AI Studio]: Đã cập nhật hồ sơ "${updatedCard.title}" trong bộ nhớ tạm.`);
+            showAdminNotice(`[Xem trước AI Studio]: Đã cập nhật hồ sơ "${updatedCard.title}" trong bộ nhớ tạm.`);
           } else {
-            setAdminNotice('⏳ Đang lưu hồ sơ học sinh lên khu vực bảo mật Firebase...');
+            showAdminNotice('⏳ Đang lưu hồ sơ học sinh lên khu vực bảo mật Firebase...', { sticky: true });
             void handleSavePrivateStudents(updatedStudents)
               .then((verified) =>
-                setAdminNotice(`✅ Đã lưu và đối chiếu ${verified.length} hồ sơ học sinh trên Firebase.`)
+                showAdminNotice(`✅ Đã lưu và đối chiếu ${verified.length} hồ sơ học sinh trên Firebase.`)
               )
-              .catch((e) => setAdminNotice(`❌ CHƯA lưu hồ sơ học sinh lên Firebase: ${e.message}`));
+              .catch((e) => showAdminNotice(`❌ CHƯA lưu hồ sơ học sinh lên Firebase: ${e.message}`));
           }
-          setTimeout(() => setAdminNotice(null), 4000);
           return;
         }
         break;
@@ -1345,7 +1500,7 @@ export default function App() {
             (d) => d.id === updatedCard.itemId
           );
           if (existingGranularDoc && !isPreviewMode) {
-            setAdminNotice('⏳ Đang cập nhật trực tiếp tài liệu giáo viên trên Cloud Firestore...');
+            showAdminNotice('⏳ Đang cập nhật trực tiếp tài liệu giáo viên trên Cloud Firestore...', { sticky: true });
             void saveEditorialDocumentItem(
               {
                 title: updatedCard.title || existingGranularDoc.title,
@@ -1367,14 +1522,13 @@ export default function App() {
             )
               .then(async () => {
                 await refreshPublishedGranularContent({ throwOnError: true });
-                setAdminNotice(
+                showAdminNotice(
                   `✅ Đã lưu và xác minh trực tiếp tài liệu "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
-                setAdminNotice(`❌ CHƯA lưu tài liệu giáo viên lên Firestore: ${e?.message || e}`)
+                showAdminNotice(`❌ CHƯA lưu tài liệu giáo viên lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1400,7 +1554,7 @@ export default function App() {
             (g) => g.id === updatedCard.itemId
           );
           if (existingGranularGallery && !isPreviewMode) {
-            setAdminNotice('⏳ Đang cập nhật trực tiếp ảnh/album giáo viên trên Cloud Firestore...');
+            showAdminNotice('⏳ Đang cập nhật trực tiếp ảnh/album giáo viên trên Cloud Firestore...', { sticky: true });
             void saveEditorialGalleryItem(
               {
                 itemType: existingGranularGallery.itemType,
@@ -1417,14 +1571,13 @@ export default function App() {
             )
               .then(async () => {
                 await refreshPublishedGranularContent({ throwOnError: true });
-                setAdminNotice(
+                showAdminNotice(
                   `✅ Đã lưu và xác minh trực tiếp "${updatedCard.title}" trong Thư viện ảnh trên Firestore.`
                 );
               })
               .catch((e) =>
-                setAdminNotice(`❌ CHƯA lưu thư viện ảnh lên Firestore: ${e?.message || e}`)
+                showAdminNotice(`❌ CHƯA lưu thư viện ảnh lên Firestore: ${e?.message || e}`)
               );
-            setTimeout(() => setAdminNotice(null), 5000);
             return;
           }
 
@@ -1508,12 +1661,21 @@ export default function App() {
         break;
     }
 
+    nextContent.contentManaged = true;
+    nextContent.activities = nextContent.activities.map((act) => {
+      if (!act || (!('rawCategoryLabel' in act) && !('rawInvalidCategory' in act))) return act;
+      const { rawCategoryLabel: _r1, rawInvalidCategory: _r2, ...cleanAct } = act;
+      return cleanAct;
+    });
+
     if (isPreviewMode) {
       // Chế độ preview AI Studio: CHỈ thay đổi React state trong bộ nhớ, KHÔNG ghi localStorage hoặc Firestore production
       setContent(nextContent);
-      setAdminNotice(`[Xem trước AI Studio]: Đã cập nhật thẻ "${updatedCard.title}" trong bộ nhớ tạm (không ghi localStorage / Firestore).`);
+      showAdminNotice(
+        `[Xem trước AI Studio]: Đã cập nhật thẻ "${updatedCard.title}" trong bộ nhớ tạm (không ghi localStorage / Firestore).`
+      );
     } else if (isOnlineAuthenticated()) {
-      setAdminNotice('⏳ Đang lưu và xác minh nội dung trên Firebase...');
+      showAdminNotice('⏳ Đang lưu và xác minh nội dung trên Firebase...', { sticky: true });
       void saveOnlineContent(nextContent)
         .then(async () => {
           const verified = await loadOnlineContent();
@@ -1521,23 +1683,25 @@ export default function App() {
             throw new Error('Không đọc lại được siteData/publicContent sau khi lưu để xác minh.');
           }
           setContent(nextContent);
-          setAdminNotice('✅ Đã lưu và xác minh nội dung công khai trên Firebase.');
+          saveSiteContentLocal(nextContent);
+          showAdminNotice('✅ Đã lưu và xác minh nội dung công khai trên Firebase.');
         })
-        .catch((e) => setAdminNotice(`❌ CHƯA lưu lên Firebase: ${e.message}`));
+        .catch((e) => showAdminNotice(`❌ CHƯA lưu lên Firebase: ${e?.message || e}`));
     } else {
       setContent(nextContent);
       saveSiteContentLocal(nextContent);
-      setAdminNotice(`Đã cập nhật thẻ: "${updatedCard.title}" trên trình duyệt.`);
+      showAdminNotice(`Đã cập nhật thẻ: "${updatedCard.title}" trên trình duyệt.`);
     }
-    setTimeout(() => setAdminNotice(null), 4500);
   };
 
-  // Nhanh chóng bật/tắt ghim bài đăng nổi bật lên Trang Chủ
+  // Nhanh chóng bật/tắt ghim bài đăng nổi bật lên Trang Chủ (hỗ trợ cả bài giáo viên & bài publicContent, có xác minh Firestore)
   const handleToggleFeatureNews = (newsId: string) => {
     const existingGranularNews = granularBundle?.newsItems.find((n) => n.id === newsId);
     if (existingGranularNews && !isPreviewMode) {
       const nextFeatured = !existingGranularNews.isFeatured;
-      setAdminNotice('Đang lưu thay đổi ghim bài giáo viên lên Cloud Firestore...');
+      showAdminNotice('⏳ Đang lưu thay đổi ghim bài giáo viên lên Cloud Firestore...', {
+        sticky: true,
+      });
       void saveEditorialNewsItem(
         {
           title: existingGranularNews.title,
@@ -1545,6 +1709,8 @@ export default function App() {
           categoryLabel: existingGranularNews.categoryLabel,
           summary: existingGranularNews.summary,
           content: existingGranularNews.content,
+          blocks: existingGranularNews.blocks,
+          videos: existingGranularNews.videos,
           date: existingGranularNews.date,
           author: existingGranularNews.author,
           imageUrl: existingGranularNews.imageUrl,
@@ -1559,14 +1725,13 @@ export default function App() {
       )
         .then(async () => {
           await refreshPublishedGranularContent({ throwOnError: true });
-          setAdminNotice(
+          showAdminNotice(
             nextFeatured
-              ? `✅ Đã ghim "${existingGranularNews.title}" lên Trang Chủ (Firestore).`
-              : `✅ Đã bỏ ghim "${existingGranularNews.title}" khỏi Trang Chủ (Firestore).`
+              ? `✅ Đã ghim và xác minh "${existingGranularNews.title}" lên Trang Chủ (Firestore).`
+              : `✅ Đã bỏ ghim và xác minh "${existingGranularNews.title}" khỏi Trang Chủ (Firestore).`
           );
         })
-        .catch((e) => setAdminNotice(`❌ CHƯA lưu lên Firestore: ${e?.message || e}`));
-      setTimeout(() => setAdminNotice(null), 4000);
+        .catch((e) => showAdminNotice(`❌ CHƯA lưu lên Firestore: ${e?.message || e}`));
       return;
     }
 
@@ -1575,37 +1740,47 @@ export default function App() {
     const nextFeatured = !target.isFeatured;
     const nextContent: SiteContent = {
       ...content,
+      contentManaged: true,
       news: content.news.map((n) =>
         n.id === newsId ? { ...n, isFeatured: nextFeatured } : n
       ),
     };
-    setContent(nextContent);
     if (isPreviewMode) {
-      setAdminNotice(
+      setContent(nextContent);
+      showAdminNotice(
         nextFeatured
           ? `[Xem trước] Đã ghim bài "${target.title}" lên Trang Chủ!`
           : `[Xem trước] Đã bỏ ghim bài "${target.title}" khỏi Trang Chủ.`
       );
     } else if (isOnlineAuthenticated()) {
-      setAdminNotice('Đang lưu thay đổi ghim lên Firebase...');
+      showAdminNotice('⏳ Đang lưu và xác minh trạng thái ghim lên Firebase...', { sticky: true });
       void saveOnlineContent(nextContent)
-        .then(() =>
-          setAdminNotice(
+        .then(async () => {
+          const verified = await loadOnlineContent();
+          const verifiedItem = Array.isArray(verified?.news)
+            ? verified.news.find((n: any) => n.id === newsId)
+            : null;
+          if (!verifiedItem || Boolean(verifiedItem.isFeatured) !== nextFeatured) {
+            throw new Error('Không xác minh được trạng thái ghim sau khi đọc lại từ Firebase.');
+          }
+          setContent(nextContent);
+          saveSiteContentLocal(nextContent);
+          showAdminNotice(
             nextFeatured
-              ? `Đã ghim "${target.title}" lên Trang Chủ (Firebase).`
-              : `Đã bỏ ghim "${target.title}" khỏi Trang Chủ (Firebase).`
-          )
-        )
-        .catch((e) => setAdminNotice(`CHƯA lưu lên Firebase: ${e.message}`));
+              ? `✅ Đã ghim "${target.title}" lên Trang Chủ (đã xác minh Firebase).`
+              : `✅ Đã bỏ ghim "${target.title}" khỏi Trang Chủ (đã xác minh Firebase).`
+          );
+        })
+        .catch((e) => showAdminNotice(`❌ CHƯA lưu trạng thái ghim lên Firebase: ${e?.message || e}`));
     } else {
+      setContent(nextContent);
       saveSiteContentLocal(nextContent);
-      setAdminNotice(
+      showAdminNotice(
         nextFeatured
           ? `Đã ghim nổi bật bài "${target.title}" lên đầu Trang Chủ!`
           : `Đã bỏ ghim bài "${target.title}" khỏi Trang Chủ.`
       );
     }
-    setTimeout(() => setAdminNotice(null), 3500);
   };
 
   // Đăng tin bài mới hoặc chia sẻ link bài báo từ Internet
@@ -1635,108 +1810,202 @@ export default function App() {
 
     const nextContent: SiteContent = {
       ...content,
+      contentManaged: true,
       news: [item, ...content.news],
     };
 
     if (isPreviewMode) {
       setContent(nextContent);
-      setAdminNotice(
+      showAdminNotice(
         item.isExternalLink
           ? `[Xem trước AI Studio] Đã đăng bài chia sẻ từ ${item.sourceName || 'Internet'}: "${item.title}"!`
           : `[Xem trước AI Studio] Đã đăng bài viết mới: "${item.title}"!`
       );
-      setTimeout(() => setAdminNotice(null), 4000);
       return true;
     }
 
     if (!isOnlineAuthenticated()) {
       const errMsg =
         'Chưa đăng nhập Firebase Admin! Quý thầy cô vui lòng bấm nút "Quản trị" trên thanh menu để đăng nhập trước khi đăng bài lên website chính thức.';
-      setAdminNotice(`⚠️ ${errMsg}`);
-      setTimeout(() => setAdminNotice(null), 6000);
+      showAdminNotice(`⚠️ ${errMsg}`, { durationMs: 6500 });
       throw new Error(errMsg);
     }
 
-    setAdminNotice('⏳ Đang lưu bài viết lên hệ thống Firebase Production...');
+    showAdminNotice('⏳ Đang lưu bài viết lên hệ thống Firebase Production...', { sticky: true });
     try {
       await saveOnlineContent(nextContent);
       // CHỈ KHI FIREBASE XÁC NHẬN ĐÃ LƯU THÀNH CÔNG:
       setContent(nextContent);
       saveSiteContentLocal(nextContent);
-      setAdminNotice(
+      showAdminNotice(
         item.isExternalLink
           ? `✅ Đã đăng và lưu trực tuyến thành công bài chia sẻ từ ${item.sourceName || 'Internet'} lên Firebase!`
           : `✅ Đã đăng và lưu trực tuyến thành công bài viết "${item.title}" lên Firebase!`
       );
-      setTimeout(() => setAdminNotice(null), 4000);
       return true;
     } catch (err: any) {
       console.error('Lỗi khi lưu tin tức lên Firebase:', err);
       const errMsg = err?.message || 'Lỗi mạng khi kết nối tới Firebase';
-      setAdminNotice(`❌ Chưa thể lưu lên Firebase: ${errMsg}`);
-      setTimeout(() => setAdminNotice(null), 5000);
+      showAdminNotice(`❌ Chưa thể lưu lên Firebase: ${errMsg}`);
       throw new Error(errMsg);
     }
   };
 
-  // Xóa tin tức
+  // Xóa tin tức (hỗ trợ đúng nguồn: newsItems của giáo viên HOẶC siteData/publicContent; chỉ báo thành công sau khi Firebase xác nhận)
   const handleDeleteNews = (newsId: string) => {
+    const existingGranularNews = granularBundle?.newsItems.find((n) => n.id === newsId);
+    if (existingGranularNews && !isPreviewMode) {
+      showAdminNotice(`⏳ Đang xóa bài viết "${existingGranularNews.title}" trên Cloud Firestore...`, {
+        sticky: true,
+      });
+      void deleteEditorialNewsItem(existingGranularNews, getActiveAdminActorOptions())
+        .then(async () => {
+          await refreshPublishedGranularContent({ throwOnError: true });
+          setSelectedNews((prev) => (prev?.id === newsId ? null : prev));
+          showAdminNotice(
+            `✅ Đã xóa vĩnh viễn bài viết "${existingGranularNews.title}" khỏi Firestore.`
+          );
+        })
+        .catch((err) => {
+          showAdminNotice(`❌ CHƯA xóa được bài viết trên Firestore: ${err?.message || err}`);
+        });
+      return;
+    }
+
     const target = content.news.find((n) => n.id === newsId);
+    if (!target) return;
     const nextContent: SiteContent = {
       ...content,
+      contentManaged: true,
       news: content.news.filter((n) => n.id !== newsId),
     };
-    setContent(nextContent);
-    if (!isPreviewMode) {
-      if (isOnlineAuthenticated()) {
-        saveOnlineContent(nextContent).catch((err) => {
-          console.error('Lỗi khi xóa bài viết trên Firebase:', err);
-        });
-      }
-      saveSiteContentLocal(nextContent);
+
+    if (isPreviewMode) {
+      setContent(nextContent);
+      setSelectedNews((prev) => (prev?.id === newsId ? null : prev));
+      showAdminNotice(`[Xem trước AI Studio] Đã xóa bài viết "${target.title}".`);
+      return;
     }
-    setAdminNotice(`Đã xóa bài viết "${target?.title || ''}".`);
-    setTimeout(() => setAdminNotice(null), 3500);
+
+    if (isOnlineAuthenticated()) {
+      showAdminNotice(`⏳ Đang xóa và xác minh bài viết "${target.title}" trên Firebase...`, {
+        sticky: true,
+      });
+      void saveOnlineContent(nextContent)
+        .then(async () => {
+          const verified = await loadOnlineContent();
+          const stillExists = Array.isArray(verified?.news)
+            ? verified.news.some((n: any) => n.id === newsId)
+            : false;
+          if (stillExists) {
+            throw new Error('Bài viết vẫn còn tồn tại khi đọc lại từ Firebase.');
+          }
+          setContent(nextContent);
+          saveSiteContentLocal(nextContent);
+          setSelectedNews((prev) => (prev?.id === newsId ? null : prev));
+          showAdminNotice(`✅ Đã xóa và xác minh bài viết "${target.title}" trên Firebase.`);
+        })
+        .catch((err) => {
+          showAdminNotice(`❌ CHƯA xóa được bài viết trên Firebase: ${err?.message || err}`);
+        });
+      return;
+    }
+
+    setContent(nextContent);
+    saveSiteContentLocal(nextContent);
+    setSelectedNews((prev) => (prev?.id === newsId ? null : prev));
+    showAdminNotice(`Đã xóa bài viết "${target.title}".`);
   };
 
-  // Nhanh chóng bật/tắt làm nổi bật hoạt động trên Trang Chủ
+  // Nhanh chóng bật/tắt làm nổi bật hoạt động trên Trang Chủ (hỗ trợ cả activityItems giáo viên & siteData/publicContent)
   const handleToggleHighlightActivity = (actId: string) => {
+    const existingGranularAct = granularBundle?.activityItems.find((a) => a.id === actId);
+    if (existingGranularAct && !isPreviewMode) {
+      const nextHighlight = !existingGranularAct.highlight;
+      const safeCategory = normalizeActivityCategorySlug(existingGranularAct.category);
+      showAdminNotice('⏳ Đang lưu thay đổi nổi bật hoạt động lên Cloud Firestore...', {
+        sticky: true,
+      });
+      void saveEditorialActivityItem(
+        {
+          title: existingGranularAct.title,
+          category: safeCategory,
+          categoryLabel: getCanonicalActivityCategoryLabel(safeCategory),
+          date: existingGranularAct.date,
+          description: existingGranularAct.description,
+          content: existingGranularAct.content,
+          blocks: existingGranularAct.blocks,
+          videos: existingGranularAct.videos,
+          imageUrl: existingGranularAct.imageUrl,
+          images: existingGranularAct.images,
+          videoUrl: existingGranularAct.videoUrl,
+          highlight: nextHighlight,
+          order: existingGranularAct.order,
+          status: existingGranularAct.status,
+        },
+        existingGranularAct,
+        getActiveAdminActorOptions()
+      )
+        .then(async () => {
+          await refreshPublishedGranularContent({ throwOnError: true });
+          showAdminNotice(
+            nextHighlight
+              ? `✅ Đã ghim nổi bật hoạt động "${existingGranularAct.title}" lên Trang Chủ (Firestore).`
+              : `✅ Đã bỏ nổi bật hoạt động "${existingGranularAct.title}" (Firestore).`
+          );
+        })
+        .catch((e) => showAdminNotice(`❌ CHƯA lưu lên Firestore: ${e?.message || e}`));
+      return;
+    }
+
     const target = content.activities.find((a) => a.id === actId);
     if (!target) return;
     const nextHighlight = !target.highlight;
     const nextContent: SiteContent = {
       ...content,
+      contentManaged: true,
       activities: content.activities.map((a) =>
         a.id === actId ? { ...a, highlight: nextHighlight } : a
       ),
     };
-    setContent(nextContent);
     if (isPreviewMode) {
-      setAdminNotice(
+      setContent(nextContent);
+      showAdminNotice(
         nextHighlight
           ? `[Xem trước] Đã đưa hoạt động "${target.title}" lên Trang Chủ!`
           : `[Xem trước] Đã bỏ nổi bật hoạt động "${target.title}".`
       );
     } else if (isOnlineAuthenticated()) {
-      setAdminNotice('Đang lưu thay đổi hoạt động lên Firebase...');
+      showAdminNotice('⏳ Đang lưu và xác minh trạng thái nổi bật lên Firebase...', {
+        sticky: true,
+      });
       void saveOnlineContent(nextContent)
-        .then(() =>
-          setAdminNotice(
+        .then(async () => {
+          const verified = await loadOnlineContent();
+          const verifiedAct = Array.isArray(verified?.activities)
+            ? verified.activities.find((a: any) => a.id === actId)
+            : null;
+          if (!verifiedAct || Boolean(verifiedAct.highlight) !== nextHighlight) {
+            throw new Error('Không xác minh được trạng thái nổi bật khi đọc lại từ Firebase.');
+          }
+          setContent(nextContent);
+          saveSiteContentLocal(nextContent);
+          showAdminNotice(
             nextHighlight
-              ? `Đã đưa hoạt động "${target.title}" lên Trang Chủ.`
-              : `Đã bỏ nổi bật hoạt động "${target.title}".`
-          )
-        )
-        .catch((e) => setAdminNotice(`CHƯA lưu lên Firebase: ${e.message}`));
+              ? `✅ Đã đưa hoạt động "${target.title}" lên Trang Chủ (đã xác minh Firebase).`
+              : `✅ Đã bỏ nổi bật hoạt động "${target.title}" (đã xác minh Firebase).`
+          );
+        })
+        .catch((e) => showAdminNotice(`❌ CHƯA lưu lên Firebase: ${e?.message || e}`));
     } else {
+      setContent(nextContent);
       saveSiteContentLocal(nextContent);
-      setAdminNotice(
+      showAdminNotice(
         nextHighlight
           ? `Đã làm nổi bật hoạt động "${target.title}" trên Trang Chủ!`
           : `Đã hủy nổi bật hoạt động "${target.title}".`
       );
     }
-    setTimeout(() => setAdminNotice(null), 3500);
   };
 
   // Document download counter (chỉ tăng khi mở tài liệu có liên kết thật hợp lệ)
@@ -1760,14 +2029,12 @@ export default function App() {
         : null
     );
     if (!accepted) {
-      setAdminNotice('Chỉ chấp nhận đăng nhập thành viên qua Google Sign-In chính thức của Firebase.');
-      setTimeout(() => setAdminNotice(null), 4000);
+      showAdminNotice('Chỉ chấp nhận đăng nhập thành viên qua Google Sign-In chính thức của Firebase.');
       return;
     }
     setCurrentMember(accepted);
     setMemberLogList((prev) => [accepted, ...prev.filter((m) => m.email !== accepted.email)]);
-    setAdminNotice(`Đã đăng nhập thành viên Google: ${accepted.email}`);
-    setTimeout(() => setAdminNotice(null), 3500);
+    showAdminNotice(`Đã đăng nhập thành viên Google: ${accepted.email}`, { durationMs: 3500 });
   };
 
   // Parent Email/Password login success
@@ -1775,8 +2042,7 @@ export default function App() {
     setCurrentMember(null);
     setCurrentParent(parent);
     void loadLinkedParentChildren(parent.uid);
-    setAdminNotice(`Đã đăng nhập tài khoản phụ huynh: ${parent.email}`);
-    setTimeout(() => setAdminNotice(null), 3500);
+    showAdminNotice(`Đã đăng nhập tài khoản phụ huynh: ${parent.email}`, { durationMs: 3500 });
   };
 
   // Đăng xuất thật khỏi Firebase Auth cho cả Thành viên Google & Phụ huynh
@@ -1794,8 +2060,7 @@ export default function App() {
     setParentChildren([]);
     setParentChildrenError(null);
     setParentChildrenLoading(false);
-    setAdminNotice('Đã đăng xuất an toàn khỏi hệ thống.');
-    setTimeout(() => setAdminNotice(null), 3000);
+    showAdminNotice('Đã đăng xuất an toàn khỏi hệ thống.', { durationMs: 3000 });
   };
 
   return (
@@ -1874,13 +2139,67 @@ export default function App() {
         </aside>
       )}
 
-      {/* Admin quick feedback notification */}
+      {/* Admin quick feedback notification (không tự ẩn trước khi thao tác kết thúc, cho phép đóng thủ công) */}
       {adminNotice && (
-        <div className="fixed bottom-6 right-6 z-50 bg-emerald-900 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center space-x-2 text-xs font-bold animate-in slide-in-from-bottom duration-300 border border-emerald-500">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{adminNotice}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 max-w-md px-4 py-3 rounded-2xl shadow-2xl flex items-center space-x-2.5 text-xs font-bold animate-in slide-in-from-bottom duration-300 border ${
+            adminNotice.startsWith('❌')
+              ? 'bg-red-900 text-white border-red-400'
+              : adminNotice.startsWith('⚠️')
+              ? 'bg-amber-900 text-amber-50 border-amber-400'
+              : 'bg-emerald-900 text-white border-emerald-500'
+          }`}
+        >
+          {adminNotice.startsWith('❌') || adminNotice.startsWith('⚠️') ? (
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span className="leading-snug">{adminNotice}</span>
+          <button
+            type="button"
+            onClick={clearAdminNotice}
+            aria-label="Đóng thông báo"
+            className="ml-1 p-0.5 rounded-md hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
+
+      {/* Non-intrusive Firebase sync error banner (giữ nguyên dữ liệu hiện có, cho phép thử tải lại) */}
+      {!isPreviewMode &&
+        (publicSyncStatus === 'offline' ||
+          publicSyncStatus === 'permission_denied' ||
+          publicSyncStatus === 'firebase_error') &&
+        publicSyncError && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-950 px-4 py-2 text-xs">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span className="font-medium">
+                  {publicSyncStatus === 'offline'
+                    ? 'Đang mất kết nối mạng tới máy chủ dữ liệu — nội dung đã tải trước đó vẫn được giữ nguyên.'
+                    : publicSyncError}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPublicSyncStatus('loading');
+                  void reloadLivePublicContent();
+                  void refreshPublishedGranularContent();
+                }}
+                className="inline-flex items-center gap-1 bg-amber-600 hover:bg-amber-700 text-white font-bold px-2.5 py-1 rounded-lg text-[11px] cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Thử tải lại</span>
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Main Navbar */}
       <Navbar
@@ -2013,12 +2332,11 @@ export default function App() {
             }}
             onSavePrivateStudents={async (newStudents) => {
               const verified = await handleSavePrivateStudents(newStudents);
-              setAdminNotice(
+              showAdminNotice(
                 isPreviewMode
                   ? `[Xem trước AI Studio]: Đã cập nhật ${verified.length} học sinh trong bộ nhớ tạm.`
                   : `✅ Đã lưu và đối chiếu thành công ${verified.length} hồ sơ học sinh trên Firebase.`
               );
-              setTimeout(() => setAdminNotice(null), 4500);
               return verified;
             }}
             currentParent={currentParent}
@@ -2168,6 +2486,8 @@ export default function App() {
         }}
         memberLogList={memberLogList}
         initialTab={adminInitialTab}
+        initialEditorialTarget={pendingEditorialEditTarget}
+        onConsumeInitialEditorialTarget={() => setPendingEditorialEditTarget(null)}
         currentRoleRecord={adminRoleRecord || currentUserRole}
         granularBundle={granularBundle}
         onGranularContentMutated={() => refreshPublishedGranularContent({ throwOnError: true })}

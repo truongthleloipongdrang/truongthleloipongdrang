@@ -6,6 +6,7 @@ import { validateHttpsImageUrl } from './mediaHelpers';
 import {
   getCanonicalActivityCategoryLabel,
   normalizeActivityCategorySlug,
+  tryNormalizeActivityCategorySlug,
 } from './activityCategoryHelpers';
 import {
   buildVideoAttachmentFromUrl,
@@ -145,16 +146,121 @@ function parseJwtClaims(token: string): Record<string, any> | null {
   }
 }
 
-function mapFirestoreHttpError(status: number, rawMessage: string): Error {
-  if (status === 401 || rawMessage.includes('UNAUTHENTICATED')) {
-    return new Error('Phiên đăng nhập Firebase đã hết hạn. Vui lòng đăng nhập lại.');
+export type FirestoreErrorCode =
+  | 'offline'
+  | 'unauthenticated'
+  | 'permission_denied'
+  | 'firebase_error';
+
+export class FirestoreLoadError extends Error {
+  readonly code: FirestoreErrorCode;
+  readonly status?: number;
+
+  constructor(code: FirestoreErrorCode, message: string, status?: number) {
+    super(message);
+    this.name = 'FirestoreLoadError';
+    this.code = code;
+    this.status = status;
   }
-  if (status === 403 || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('Missing or insufficient permissions')) {
-    return new Error(
-      'Từ chối quyền truy cập trên Firebase (PERMISSION_DENIED). Tài khoản không có quyền thực hiện thao tác này hoặc quyền đã bị thu hồi.'
+}
+
+/**
+ * Làm sạch chuỗi lỗi trước khi hiển thị/ghi nhận để không bao giờ lộ token JWT hoặc API key.
+ */
+export function sanitizeSensitiveMessage(raw: string): string {
+  return String(raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]*/g, '[TOKEN_REDACTED]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+}
+
+export function classifyFirestoreError(err: unknown): {
+  code: FirestoreErrorCode;
+  message: string;
+} {
+  if (err instanceof FirestoreLoadError) {
+    return { code: err.code, message: sanitizeSensitiveMessage(err.message) };
+  }
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err && typeof (err as any).status === 'number'
+      ? (err as any).status
+      : undefined;
+  const raw = sanitizeSensitiveMessage(
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err
+        ? String((err as any).message || '')
+        : String(err || 'Lỗi kết nối Cloud Firestore')
+  );
+  const lower = raw.toLowerCase();
+  if (
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed') ||
+    lower.includes('err_internet_disconnected')
+  ) {
+    return {
+      code: 'offline',
+      message: 'Không thể kết nối mạng tới Cloud Firestore. Dữ liệu đang hiển thị vẫn được giữ nguyên.',
+    };
+  }
+  if (
+    status === 403 ||
+    lower.includes('permission_denied') ||
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('từ chối quyền truy cập') ||
+    lower.includes('http 403')
+  ) {
+    return {
+      code: 'permission_denied',
+      message:
+        'Không đủ quyền truy cập dữ liệu trên Cloud Firestore (PERMISSION_DENIED). Vui lòng kiểm tra phiên đăng nhập hoặc phân quyền.',
+    };
+  }
+  if (
+    status === 401 ||
+    lower.includes('unauthenticated') ||
+    lower.includes('hết hạn') ||
+    lower.includes('http 401')
+  ) {
+    return {
+      code: 'unauthenticated',
+      message: 'Phiên đăng nhập Firebase đã hết hạn. Vui lòng đăng nhập lại.',
+    };
+  }
+  return {
+    code: 'firebase_error',
+    message: raw || 'Đã xảy ra lỗi khi tải dữ liệu từ Cloud Firestore.',
+  };
+}
+
+function mapFirestoreHttpError(status: number, rawMessage: string): FirestoreLoadError {
+  const safeMsg = sanitizeSensitiveMessage(rawMessage);
+  if (status === 401 || safeMsg.includes('UNAUTHENTICATED')) {
+    return new FirestoreLoadError(
+      'unauthenticated',
+      'Phiên đăng nhập Firebase đã hết hạn. Vui lòng đăng nhập lại.',
+      status
     );
   }
-  return new Error(rawMessage || `Lỗi Firestore HTTP ${status}`);
+  if (
+    status === 403 ||
+    safeMsg.includes('PERMISSION_DENIED') ||
+    safeMsg.includes('Missing or insufficient permissions')
+  ) {
+    return new FirestoreLoadError(
+      'permission_denied',
+      'Từ chối quyền truy cập trên Firebase (PERMISSION_DENIED). Tài khoản không có quyền thực hiện thao tác này hoặc quyền đã bị thu hồi.',
+      status
+    );
+  }
+  return new FirestoreLoadError(
+    'firebase_error',
+    safeMsg || `Lỗi Firestore HTTP ${status}`,
+    status
+  );
 }
 
 async function checkedJson(res: Response): Promise<any> {
@@ -286,19 +392,22 @@ export async function resolveActiveActorContext(
     };
   };
 
+  // BẢO MẬT DANH TÍNH NGƯỜI THAO TÁC:
+  // Khi đã chỉ định expectedUid, TUYỆT ĐỐI KHÔNG tự ý rơi về phiên của một UID khác
+  // (tránh tình trạng cùng trình duyệt có 2 tài khoản gây ghi nhầm tác giả / token chéo).
   if (expectedUid) {
     if (preferAdminRestSession) {
       const rest = await readOnlineRest();
       if (rest && rest.uid === expectedUid) return rest;
       const sdk = await readFirebaseSdk();
       if (sdk && sdk.uid === expectedUid) return sdk;
-      return rest || null;
+      return null;
     } else {
       const sdk = await readFirebaseSdk();
       if (sdk && sdk.uid === expectedUid) return sdk;
       const rest = await readOnlineRest();
       if (rest && rest.uid === expectedUid) return rest;
-      return sdk || null;
+      return null;
     }
   }
 
@@ -327,7 +436,7 @@ async function fetchDocRest(
 async function listCollectionRest(
   collectionName: string,
   token?: string,
-  maxPages = 5
+  maxPages = 25
 ): Promise<Record<string, any>[]> {
   const conf = getFirebaseConfig();
   if (!conf.projectId) return [];
@@ -355,8 +464,13 @@ async function listCollectionRest(
   return all;
 }
 
-async function queryPublishedCollectionRest(
+const FIRESTORE_QUERY_PAGE_SIZE = 200;
+const FIRESTORE_QUERY_MAX_PAGES = 25;
+
+async function runPaginatedEqualityQueryRest(
   collectionName: string,
+  fieldPath: string,
+  fieldValue: string,
   token?: string
 ): Promise<Record<string, any>[]> {
   const conf = getFirebaseConfig();
@@ -364,32 +478,85 @@ async function queryPublishedCollectionRest(
   const url = `${firestoreBaseUrl(conf.projectId)}:runQuery`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    cache: 'no-store',
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: collectionName }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'status' },
-            op: 'EQUAL',
-            value: { stringValue: 'published' },
-          },
+
+  const collected: Record<string, any>[] = [];
+  let lastDocName: string | null = null;
+
+  for (let page = 0; page < FIRESTORE_QUERY_MAX_PAGES; page += 1) {
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: collectionName }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath },
+          op: 'EQUAL',
+          value: { stringValue: fieldValue },
         },
-        limit: 200,
       },
-    }),
-  });
-  if (!res.ok) {
-    return [];
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: FIRESTORE_QUERY_PAGE_SIZE,
+    };
+
+    if (lastDocName) {
+      structuredQuery.startAt = {
+        values: [{ referenceValue: lastDocName }],
+        before: false,
+      };
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({ structuredQuery }),
+      });
+    } catch (networkErr) {
+      const classified = classifyFirestoreError(networkErr);
+      throw new FirestoreLoadError(classified.code, classified.message);
+    }
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const rawMsg =
+        Array.isArray(errData)
+          ? errData[0]?.error?.message || `HTTP ${res.status}`
+          : errData?.error?.message || `HTTP ${res.status}`;
+      throw mapFirestoreHttpError(res.status, rawMsg);
+    }
+
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) {
+      throw new FirestoreLoadError(
+        'firebase_error',
+        `Phản hồi truy vấn Firestore không hợp lệ cho collection "${collectionName}".`
+      );
+    }
+
+    const pageDocs = rows.filter((row: any) => row && row.document);
+    for (const row of pageDocs) {
+      collected.push(fromFsDoc(row.document));
+    }
+
+    if (pageDocs.length < FIRESTORE_QUERY_PAGE_SIZE) {
+      break;
+    }
+
+    const nextCursor = pageDocs[pageDocs.length - 1]?.document?.name;
+    if (!nextCursor || nextCursor === lastDocName) {
+      break;
+    }
+    lastDocName = nextCursor;
   }
-  const rows = await res.json().catch(() => []);
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .filter((row: any) => row && row.document)
-    .map((row: any) => fromFsDoc(row.document));
+
+  return collected;
+}
+
+async function queryPublishedCollectionRest(
+  collectionName: string,
+  token?: string
+): Promise<Record<string, any>[]> {
+  return runPaginatedEqualityQueryRest(collectionName, 'status', 'published', token);
 }
 
 async function queryOwnDraftsRest(
@@ -397,36 +564,7 @@ async function queryOwnDraftsRest(
   authorUid: string,
   token: string
 ): Promise<Record<string, any>[]> {
-  const conf = getFirebaseConfig();
-  if (!conf.projectId) return [];
-  const url = `${firestoreBaseUrl(conf.projectId)}:runQuery`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    cache: 'no-store',
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: collectionName }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'authorUid' },
-            op: 'EQUAL',
-            value: { stringValue: authorUid },
-          },
-        },
-        limit: 200,
-      },
-    }),
-  });
-  if (!res.ok) return [];
-  const rows = await res.json().catch(() => []);
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .filter((row: any) => row && row.document)
-    .map((row: any) => fromFsDoc(row.document));
+  return runPaginatedEqualityQueryRest(collectionName, 'authorUid', authorUid, token);
 }
 
 async function writeDocRest(
@@ -1174,8 +1312,12 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
     content: rawContent,
     legacyVideoUrl,
   });
-  const normalizedCategory = normalizeActivityCategorySlug(d.category);
-  const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
+  const rawCategoryStr = d.category !== undefined && d.category !== null ? String(d.category).trim() : '';
+  const maybeValidCategory = tryNormalizeActivityCategorySlug(rawCategoryStr);
+  const normalizedCategory = maybeValidCategory ?? 'day-hoc';
+  const canonicalLabel = maybeValidCategory
+    ? getCanonicalActivityCategoryLabel(maybeValidCategory)
+    : `Danh mục không xác định (${rawCategoryStr || 'trống'})`;
   const storedRawLabel = d.categoryLabel ? String(d.categoryLabel).trim() : '';
   return {
     id: String(d.id || d._docId || ''),
@@ -1185,6 +1327,7 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
     ...(storedRawLabel && storedRawLabel !== canonicalLabel
       ? { rawCategoryLabel: storedRawLabel }
       : {}),
+    ...(!maybeValidCategory ? { rawInvalidCategory: rawCategoryStr || '(trống)' } : {}),
     date: String(d.date || ''),
     description: String(d.description || ''),
     content: rawContent,
@@ -1298,12 +1441,14 @@ export async function fetchPublishedGranularContent(): Promise<GranularPublicBun
     };
   }
 
+  // Không nuốt lỗi mạng/403 thành mảng rỗng: nếu Firebase lỗi, ném FirestoreLoadError
+  // để giao diện giữ nguyên dữ liệu hiện có và báo trạng thái kết nối trung thực.
   const [newsRaw, actRaw, galRaw, docRaw, secRaw] = await Promise.all([
-    queryPublishedCollectionRest('newsItems').catch(() => []),
-    queryPublishedCollectionRest('activityItems').catch(() => []),
-    queryPublishedCollectionRest('galleryItems').catch(() => []),
-    queryPublishedCollectionRest('documentItems').catch(() => []),
-    queryPublishedCollectionRest('sectionContents').catch(() => []),
+    queryPublishedCollectionRest('newsItems'),
+    queryPublishedCollectionRest('activityItems'),
+    queryPublishedCollectionRest('galleryItems'),
+    queryPublishedCollectionRest('documentItems'),
+    queryPublishedCollectionRest('sectionContents'),
   ]);
 
   const newsItems = newsRaw.map(parseNewsDoc).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -1329,11 +1474,11 @@ async function fetchPublishedAndOwnDrafts(
   isAdminActor: boolean
 ): Promise<Record<string, any>[]> {
   if (isAdminActor) {
-    return listCollectionRest(collectionName, actor.idToken, 5);
+    return listCollectionRest(collectionName, actor.idToken, FIRESTORE_QUERY_MAX_PAGES);
   }
   const [published, mine] = await Promise.all([
-    queryPublishedCollectionRest(collectionName, actor.idToken).catch(() => []),
-    queryOwnDraftsRest(collectionName, actor.uid, actor.idToken).catch(() => []),
+    queryPublishedCollectionRest(collectionName, actor.idToken),
+    queryOwnDraftsRest(collectionName, actor.uid, actor.idToken),
   ]);
   const map = new Map<string, Record<string, any>>();
   for (const item of published) {
@@ -1508,6 +1653,13 @@ export async function saveEditorialNewsItem(
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
+  // Kiểm tra dung lượng trước khi ghi để không cắt cụt JSON đa phương tiện (giới hạn Firestore Rules <= 30.000 ký tự)
+  if (serializedContent.length > 30000) {
+    throw new Error(
+      `Nội dung bài viết (gồm các khối ảnh/video đa phương tiện) đang dài ${serializedContent.length.toLocaleString('vi-VN')} ký tự, vượt giới hạn 30.000 ký tự của Cloud Firestore. Vui lòng rút gọn bớt nội dung hoặc giảm số khối trước khi lưu.`
+    );
+  }
+
   // Chỉ ghi đúng các trường nằm trong danh sách hasOnly của firestore.rules
   const fsRecord: Record<string, unknown> = {
     id,
@@ -1515,7 +1667,7 @@ export async function saveEditorialNewsItem(
     category: input.category,
     categoryLabel: input.categoryLabel.trim().slice(0, 80) || 'Tin Tức',
     summary: (input.summary.trim() || title).slice(0, 1000),
-    content: serializedContent.slice(0, 30000),
+    content: serializedContent,
     date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     author: (input.author.trim() || (isUpdate ? existing!.author : actor.displayName || actor.email)).slice(0, 120),
     imageUrl: imgCheck.normalizedUrl,
@@ -1707,7 +1859,20 @@ export async function saveEditorialActivityItem(
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
-  const normalizedCategory = normalizeActivityCategorySlug(input.category);
+  // Kiểm tra danh mục hợp lệ & dung lượng nội dung đa phương tiện trước khi ghi
+  const validatedCategory = tryNormalizeActivityCategorySlug(input.category);
+  if (!validatedCategory) {
+    throw new Error(
+      `Danh mục hoạt động "${String(input.category || '')}" không nằm trong 7 danh mục chuẩn. Vui lòng chọn đúng danh mục trước khi lưu.`
+    );
+  }
+  if (serializedContent.length > 30000) {
+    throw new Error(
+      `Nội dung bài hoạt động (gồm các khối ảnh/video đa phương tiện) đang dài ${serializedContent.length.toLocaleString('vi-VN')} ký tự, vượt giới hạn 30.000 ký tự của Cloud Firestore. Vui lòng rút gọn bớt trước khi lưu.`
+    );
+  }
+
+  const normalizedCategory = validatedCategory;
   const canonicalCategoryLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
 
   const fsRecord: Record<string, unknown> = {
@@ -1717,7 +1882,7 @@ export async function saveEditorialActivityItem(
     categoryLabel: canonicalCategoryLabel,
     date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     description: description.slice(0, 2000),
-    ...(serializedContent ? { content: serializedContent.slice(0, 30000) } : {}),
+    ...(serializedContent ? { content: serializedContent } : {}),
     imageUrl: coverCheck.normalizedUrl,
     ...(cleanImages.length > 0 ? { images: cleanImages.slice(0, 30) } : {}),
     ...(cleanVideoUrl ? { videoUrl: cleanVideoUrl } : {}),
@@ -1952,9 +2117,19 @@ export async function saveEditorialGalleryItem(
     lastLogId: logId,
   };
   if (validatedStandaloneVideo) {
-    fsPayload.photosJson = serializeGalleryVideoMeta(validatedStandaloneVideo);
+    const serializedVideoMeta = serializeGalleryVideoMeta(validatedStandaloneVideo);
+    if (serializedVideoMeta.length > 150000) {
+      throw new Error('Dữ liệu video vượt quá giới hạn 150.000 ký tự của Cloud Firestore.');
+    }
+    fsPayload.photosJson = serializedVideoMeta;
   } else if (cleanPhotos && cleanPhotos.length > 0) {
-    fsPayload.photosJson = JSON.stringify(cleanPhotos);
+    const serializedPhotos = JSON.stringify(cleanPhotos);
+    if (serializedPhotos.length > 150000) {
+      throw new Error(
+        `Album ảnh/video có dung lượng mô tả ${serializedPhotos.length.toLocaleString('vi-VN')} ký tự, vượt giới hạn 150.000 ký tự của Cloud Firestore. Vui lòng tách bớt sang album khác trước khi lưu.`
+      );
+    }
+    fsPayload.photosJson = serializedPhotos;
   }
   if (typeof input.order === 'number') {
     fsPayload.order = input.order;

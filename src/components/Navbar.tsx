@@ -97,6 +97,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const canOpenSuperAdminFromGoogle = Boolean(
     currentMember && !isAdmin && isAdminOrSuperAdminRecord(currentUserRole)
   );
+  const canManageInbox = Boolean(isAdmin || isAdminOrSuperAdminRecord(currentUserRole));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState(globalSearchQuery);
@@ -118,6 +119,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showFeedbackMenu, setShowFeedbackMenu] = useState(false);
   const feedbackMenuRef = useRef<HTMLDivElement>(null);
   const [confirmClearFeedbackNav, setConfirmClearFeedbackNav] = useState(false);
+
+  useEffect(() => {
+    setRegistrations(getStoredRegistrations());
+    setFeedbackList(getStoredFeedback());
+  }, [canManageInbox]);
 
   useEffect(() => {
     const handleUpdate = () => {
@@ -220,7 +226,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="flex items-center space-x-4">
             <span className="flex items-center text-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping mr-2"></span>
-              {schoolInfo.address}, {schoolInfo.commune}, {schoolInfo.province}
+              {schoolInfo.fullAddress || `${schoolInfo.address}, ${schoolInfo.commune}, ${schoolInfo.province}`}
             </span>
             <span className="hidden md:inline text-emerald-300">|</span>
             <a
@@ -233,100 +239,104 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           <div className="flex items-center space-x-3 ml-auto">
-            {/* Admissions Notification Center - Nút thông báo tuyển sinh vẫn hiện khi có phụ huynh đăng ký */}
-            {(isAdmin || registrations.length > 0) && (
-              <div className="relative" ref={notificationMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setShowNotificationMenu(!showNotificationMenu)}
-                  className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-xs cursor-pointer transition-all ${
-                    pendingCount > 0
-                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-400/40'
-                      : 'bg-emerald-800/80 hover:bg-emerald-700 text-emerald-100 border border-emerald-600/40'
-                  }`}
-                  title="Thông báo phụ huynh đăng ký tuyển sinh"
-                >
-                  <Bell className={`w-3.5 h-3.5 ${pendingCount > 0 ? 'text-slate-950 animate-bounce' : 'text-amber-300'}`} />
-                  <span className="font-semibold">Tuyển Sinh</span>
-                  {pendingCount > 0 ? (
-                    <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
-                      {pendingCount} mới
-                    </span>
-                  ) : (
-                    <span className="bg-emerald-950/70 text-emerald-200 text-[10px] px-1.5 py-0.2 rounded-full">
-                      {registrations.length}
-                    </span>
-                  )}
-                </button>
+            {/* Admissions Notification Center - Luôn hiển thị trên thanh đầu trang; chi tiết hồ sơ chỉ mở khi đã đăng nhập Quản trị */}
+            <div className="relative" ref={notificationMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFeedbackMenu(false);
+                  setShowNotificationMenu(!showNotificationMenu);
+                }}
+                className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-xs cursor-pointer transition-all ${
+                  pendingCount > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-400/40'
+                    : 'bg-emerald-800/80 hover:bg-emerald-700 text-emerald-100 border border-emerald-600/40'
+                }`}
+                title="Thông báo phụ huynh đăng ký tuyển sinh"
+              >
+                <Bell className={`w-3.5 h-3.5 ${pendingCount > 0 ? 'text-slate-950 animate-bounce' : 'text-amber-300'}`} />
+                <span className="font-semibold">Tuyển Sinh</span>
+                {pendingCount > 0 ? (
+                  <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                    {pendingCount} mới
+                  </span>
+                ) : (
+                  <span className="bg-emerald-950/70 text-emerald-200 text-[10px] px-1.5 py-0.2 rounded-full">
+                    {registrations.length}
+                  </span>
+                )}
+              </button>
 
-                {/* Notification Popover Dropdown */}
-                {showNotificationMenu && (
-                  <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white text-slate-900 rounded-2xl shadow-2xl border border-emerald-200 p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-2.5">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-                          <GraduationCap className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="font-extrabold text-xs text-slate-900">
-                            Tiếp Nhận Đăng Ký Tuyển Sinh
-                          </h4>
-                          <p className="text-[10px] text-slate-500">
-                            {registrations.length} hồ sơ • {pendingCount} chưa liên hệ
-                          </p>
-                        </div>
+              {/* Notification Popover Dropdown */}
+              {showNotificationMenu && (
+                <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white text-slate-900 rounded-2xl shadow-2xl border border-emerald-200 p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-2.5">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+                        <GraduationCap className="w-4 h-4" />
                       </div>
-                      {pendingCount > 0 && (
-                        <span className="text-[10px] font-black bg-red-100 text-red-700 px-2 py-0.5 rounded-full border border-red-200">
-                          {pendingCount} đơn mới
-                        </span>
-                      )}
+                      <div>
+                        <h4 className="font-extrabold text-xs text-slate-900">
+                          Tiếp Nhận Đăng Ký Tuyển Sinh
+                        </h4>
+                        <p className="text-[10px] text-slate-500">
+                          {canManageInbox
+                            ? `${registrations.length} hồ sơ • ${pendingCount} chưa liên hệ`
+                            : 'Cổng thông tin & tiếp nhận tuyển sinh trực tuyến'}
+                        </p>
+                      </div>
                     </div>
+                    {pendingCount > 0 && (
+                      <span className="text-[10px] font-black bg-red-100 text-red-700 px-2 py-0.5 rounded-full border border-red-200">
+                        {pendingCount} đơn mới
+                      </span>
+                    )}
+                  </div>
 
-                    {/* Quick registrations list preview */}
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 text-xs">
-                      {registrations.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-slate-500">
-                          <GraduationCap className="w-8 h-8 mx-auto text-slate-300 mb-1" />
-                          <p className="font-semibold">Danh sách đang trống</p>
-                          <p className="text-[10px] text-slate-400">
-                            Khi phụ huynh đăng ký, thông báo sẽ hiển thị tại đây.
-                          </p>
-                        </div>
-                      ) : (
-                        registrations.slice(0, 3).map((reg) => (
-                          <div
-                            key={reg.id}
-                            className="p-2 rounded-xl bg-slate-50 border border-slate-100 hover:border-emerald-300 transition-colors space-y-1"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-slate-900">{reg.parentName}</span>
-                              <span
-                                className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
-                                  reg.status === 'contacted'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-amber-100 text-amber-900'
-                                }`}
-                              >
-                                {reg.status === 'contacted' ? 'Đã liên hệ' : 'Chưa liên hệ'}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-600 flex items-center justify-between">
-                              <span>HS: <strong>{reg.childName}</strong> ({reg.campusChoice})</span>
-                              <a
-                                href={`tel:${reg.phone}`}
-                                className="font-mono text-emerald-700 hover:underline font-bold"
-                              >
-                                {reg.phone}
-                              </a>
-                            </div>
+                  {/* Quick registrations list preview (CHỈ hiển thị dữ liệu cá nhân phụ huynh khi đã đăng nhập Quản trị) */}
+                  {canManageInbox ? (
+                    <>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 text-xs">
+                        {registrations.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-slate-500">
+                            <GraduationCap className="w-8 h-8 mx-auto text-slate-300 mb-1" />
+                            <p className="font-semibold">Danh sách đang trống</p>
+                            <p className="text-[10px] text-slate-400">
+                              Khi phụ huynh đăng ký, thông báo sẽ hiển thị tại đây.
+                            </p>
                           </div>
-                        ))
-                      )}
-                    </div>
+                        ) : (
+                          registrations.slice(0, 3).map((reg) => (
+                            <div
+                              key={reg.id}
+                              className="p-2 rounded-xl bg-slate-50 border border-slate-100 hover:border-emerald-300 transition-colors space-y-1"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-slate-900">{reg.parentName}</span>
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                                    reg.status === 'contacted'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {reg.status === 'contacted' ? 'Đã liên hệ' : 'Chưa liên hệ'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600 flex items-center justify-between">
+                                <span>HS: <strong>{reg.childName}</strong> ({reg.campusChoice})</span>
+                                <a
+                                  href={`tel:${reg.phone}`}
+                                  className="font-mono text-emerald-700 hover:underline font-bold"
+                                >
+                                  {reg.phone}
+                                </a>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
 
-                    {/* Actions: Chỉ khi quản trị viên đăng nhập thì 2 nút Tải Excel & Xem Danh Sách mới hiện ra */}
-                    {isAdmin ? (
                       <div className="pt-3 mt-2.5 border-t border-slate-100 space-y-2">
                         <button
                           type="button"
@@ -410,189 +420,206 @@ export const Navbar: React.FC<NavbarProps> = ({
                           )
                         )}
                       </div>
-                    ) : (
-                      <div className="pt-2 mt-2 border-t border-slate-100 text-center">
-                        <p className="text-[11px] text-slate-500">
-                          Nhà trường sẽ liên hệ tư vấn chu đáo theo thông tin đăng ký của phụ huynh.
+                    </>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-center space-y-1">
+                      <p className="text-xs font-bold text-emerald-950">
+                        {pendingCount > 0
+                          ? `Hiện có ${pendingCount} hồ sơ đăng ký tuyển sinh mới đang chờ tiếp nhận.`
+                          : 'Hệ thống tiếp nhận đăng ký tuyển sinh trực tuyến đang hoạt động.'}
+                      </p>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Nhà trường sẽ liên hệ tư vấn chu đáo theo thông tin đăng ký của quý phụ huynh.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Feedback / Contact Notifications - Luôn hiển thị trên thanh đầu trang; chi tiết nội dung chỉ mở khi đã đăng nhập Quản trị */}
+            <div className="relative" ref={feedbackMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotificationMenu(false);
+                  setShowFeedbackMenu(!showFeedbackMenu);
+                }}
+                className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-xs cursor-pointer transition-all ${
+                  pendingFeedbackCount > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-400/40'
+                    : 'bg-emerald-800/80 hover:bg-emerald-700 text-emerald-100 border border-emerald-600/40'
+                }`}
+                title="Hộp thư ý kiến đóng góp và liên hệ phụ huynh"
+              >
+                <MessageSquareText className={`w-3.5 h-3.5 ${pendingFeedbackCount > 0 ? 'text-slate-950 animate-bounce' : 'text-amber-300'}`} />
+                <span className="font-semibold">Ý Kiến</span>
+                {pendingFeedbackCount > 0 ? (
+                  <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                    {pendingFeedbackCount} mới
+                  </span>
+                ) : (
+                  <span className="bg-emerald-950/70 text-emerald-200 text-[10px] px-1.5 py-0.2 rounded-full">
+                    {feedbackList.length}
+                  </span>
+                )}
+              </button>
+
+              {/* Feedback Popover Dropdown */}
+              {showFeedbackMenu && (
+                <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white text-slate-900 rounded-2xl shadow-2xl border border-emerald-200 p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-2.5">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+                        <MessageSquareText className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h4 className="font-extrabold text-xs text-slate-900">
+                          Hộp Thư Ý Kiến Đóng Góp
+                        </h4>
+                        <p className="text-[10px] text-slate-500">
+                          {canManageInbox
+                            ? `${feedbackList.length} ý kiến • ${pendingFeedbackCount} chưa phản hồi`
+                            : 'Tiếp nhận liên hệ & góp ý từ phụ huynh, nhân dân'}
                         </p>
                       </div>
+                    </div>
+                    {pendingFeedbackCount > 0 && (
+                      <span className="text-[10px] font-black bg-red-100 text-red-700 px-2 py-0.5 rounded-full border border-red-200">
+                        {pendingFeedbackCount} mới
+                      </span>
                     )}
                   </div>
-                )}
-              </div>
-            )}
 
-            {/* Feedback / Contact Notifications - Nút thông báo ý kiến đóng góp */}
-            {(isAdmin || feedbackList.length > 0) && (
-              <div className="relative" ref={feedbackMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isAdmin) {
-                      setShowFeedbackMenu(!showFeedbackMenu);
-                    }
-                  }}
-                  className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-xs transition-all ${
-                    isAdmin ? 'cursor-pointer hover:opacity-90' : 'cursor-default'
-                  } ${
-                    pendingFeedbackCount > 0
-                      ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-400/40'
-                      : 'bg-emerald-800/80 text-emerald-100 border border-emerald-600/40'
-                  }`}
-                  title={isAdmin ? 'Bấm để xem hộp thư ý kiến đóng góp' : undefined}
-                >
-                  <MessageSquareText className={`w-3.5 h-3.5 ${pendingFeedbackCount > 0 ? 'text-slate-950 animate-bounce' : 'text-amber-300'}`} />
-                  <span className="font-semibold">Ý Kiến</span>
-                  {pendingFeedbackCount > 0 ? (
-                    <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
-                      {pendingFeedbackCount} mới
-                    </span>
-                  ) : (
-                    <span className="bg-emerald-950/70 text-emerald-200 text-[10px] px-1.5 py-0.2 rounded-full">
-                      {feedbackList.length}
-                    </span>
-                  )}
-                </button>
-
-                {/* Feedback Popover Dropdown - CHỈ hiển thị khi Quản trị viên đã đăng nhập */}
-                {isAdmin && showFeedbackMenu && (
-                  <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white text-slate-900 rounded-2xl shadow-2xl border border-emerald-200 p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-2.5">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-                          <MessageSquareText className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="font-extrabold text-xs text-slate-900">
-                            Hộp Thư Ý Kiến Đóng Góp
-                          </h4>
-                          <p className="text-[10px] text-slate-500">
-                            {feedbackList.length} ý kiến • {pendingFeedbackCount} chưa phản hồi
-                          </p>
-                        </div>
-                      </div>
-                      {pendingFeedbackCount > 0 && (
-                        <span className="text-[10px] font-black bg-red-100 text-red-700 px-2 py-0.5 rounded-full border border-red-200">
-                          {pendingFeedbackCount} mới
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Quick feedback list preview (Admin only) */}
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 text-xs">
-                      {feedbackList.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-slate-500">
-                          <MessageSquareText className="w-8 h-8 mx-auto text-slate-300 mb-1" />
-                          <p className="font-semibold">Chưa có ý kiến đóng góp</p>
-                        </div>
-                      ) : (
-                        feedbackList.slice(0, 3).map((fb) => (
-                          <div
-                            key={fb.id}
-                            className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 hover:border-emerald-300 transition-colors space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-slate-900 text-xs truncate max-w-[150px]">
-                                {fb.fullName}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-mono">
-                                {fb.submittedAt}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-700 line-clamp-2 italic bg-white p-2 rounded-lg border border-slate-100">
-                              "{fb.message}"
-                            </div>
-                            <div className="flex items-center justify-between pt-0.5">
-                              <span className="text-[10px] font-semibold text-emerald-700 font-mono">
-                                SĐT: {fb.phone}
-                              </span>
-                              <span
-                                className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
-                                  fb.status === 'resolved'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-amber-100 text-amber-900 font-extrabold'
-                                }`}
-                              >
-                                {fb.status === 'resolved' ? 'Đã tiếp thu' : 'Chờ phản hồi'}
-                              </span>
-                            </div>
+                  {canManageInbox ? (
+                    <>
+                      {/* Quick feedback list preview (Admin only) */}
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 text-xs">
+                        {feedbackList.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-slate-500">
+                            <MessageSquareText className="w-8 h-8 mx-auto text-slate-300 mb-1" />
+                            <p className="font-semibold">Chưa có ý kiến đóng góp</p>
                           </div>
-                        ))
-                      )}
-                    </div>
+                        ) : (
+                          feedbackList.slice(0, 3).map((fb) => (
+                            <div
+                              key={fb.id}
+                              className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 hover:border-emerald-300 transition-colors space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-slate-900 text-xs truncate max-w-[150px]">
+                                  {fb.fullName}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  {fb.submittedAt}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-700 line-clamp-2 italic bg-white p-2 rounded-lg border border-slate-100">
+                                "{fb.message}"
+                              </div>
+                              <div className="flex items-center justify-between pt-0.5">
+                                <span className="text-[10px] font-semibold text-emerald-700 font-mono">
+                                  SĐT: {fb.phone}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                                    fb.status === 'resolved'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-900 font-extrabold'
+                                  }`}
+                                >
+                                  {fb.status === 'resolved' ? 'Đã tiếp thu' : 'Chờ phản hồi'}
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
 
-                    {/* Actions in Dropdown for Admin */}
-                    <div className="pt-2.5 mt-2 border-t border-slate-100 space-y-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          exportFeedbackToExcel(feedbackList);
-                          setShowFeedbackMenu(false);
-                        }}
-                        className="w-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold py-1.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5 text-slate-950" />
-                        <span>Tải Danh Sách Tổng Hợp (Excel)</span>
-                      </button>
-
-                      <div className="flex items-center gap-1.5">
+                      {/* Actions in Dropdown for Admin */}
+                      <div className="pt-2.5 mt-2 border-t border-slate-100 space-y-2">
                         <button
                           type="button"
                           onClick={() => {
+                            exportFeedbackToExcel(feedbackList);
                             setShowFeedbackMenu(false);
-                            if (onOpenAdminFeedback) onOpenAdminFeedback();
-                            else if (onOpenAdmin) onOpenAdmin();
                           }}
-                          className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold py-1.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                          className="w-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold py-1.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
                         >
-                          <span>Xem Toàn Bộ Ý Kiến</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
+                          <Download className="w-3.5 h-3.5 text-slate-950" />
+                          <span>Tải Danh Sách Tổng Hợp (Excel)</span>
                         </button>
-                      </div>
 
-                      {/* Nút xoá tất cả ý kiến khi quản trị viên đăng nhập */}
-                      {feedbackList.length > 0 && (
-                        confirmClearFeedbackNav ? (
-                          <div className="w-full flex items-center justify-between gap-1 p-1 bg-red-100 border border-red-300 rounded-lg text-xs animate-in fade-in">
-                            <span className="text-[10px] font-bold text-red-900 px-1">Xóa sạch?</span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  clearAllFeedback();
-                                  setConfirmClearFeedbackNav(false);
-                                  setShowFeedbackMenu(false);
-                                }}
-                                className="bg-red-600 hover:bg-red-700 text-white font-bold px-2 py-0.5 rounded text-[10px] shadow-xs cursor-pointer"
-                              >
-                                Đồng ý
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmClearFeedbackNav(false)}
-                                className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-1.5 py-0.5 rounded text-[10px] cursor-pointer"
-                              >
-                                Hủy
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setConfirmClearFeedbackNav(true)}
-                            className="w-full text-red-600 hover:text-red-700 hover:bg-red-50 text-[11px] font-bold py-1.5 px-2 rounded-lg flex items-center justify-center gap-1 transition-colors cursor-pointer border border-red-200/60"
-                            title="Xóa toàn bộ danh sách ý kiến đóng góp"
+                            onClick={() => {
+                              setShowFeedbackMenu(false);
+                              if (onOpenAdminFeedback) onOpenAdminFeedback();
+                              else if (onOpenAdmin) onOpenAdmin();
+                            }}
+                            className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold py-1.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                            <span>Xóa Tất Cả Hộp Thư Ý Kiến</span>
+                            <span>Xem Toàn Bộ Ý Kiến</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
                           </button>
-                        )
-                      )}
+                        </div>
+
+                        {/* Nút xoá tất cả ý kiến khi quản trị viên đăng nhập */}
+                        {feedbackList.length > 0 && (
+                          confirmClearFeedbackNav ? (
+                            <div className="w-full flex items-center justify-between gap-1 p-1 bg-red-100 border border-red-300 rounded-lg text-xs animate-in fade-in">
+                              <span className="text-[10px] font-bold text-red-900 px-1">Xóa sạch?</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    clearAllFeedback();
+                                    setConfirmClearFeedbackNav(false);
+                                    setShowFeedbackMenu(false);
+                                  }}
+                                  className="bg-red-600 hover:bg-red-700 text-white font-bold px-2 py-0.5 rounded text-[10px] shadow-xs cursor-pointer"
+                                >
+                                  Đồng ý
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmClearFeedbackNav(false)}
+                                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-1.5 py-0.5 rounded text-[10px] cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearFeedbackNav(true)}
+                              className="w-full text-red-600 hover:text-red-700 hover:bg-red-50 text-[11px] font-bold py-1.5 px-2 rounded-lg flex items-center justify-center gap-1 transition-colors cursor-pointer border border-red-200/60"
+                              title="Xóa toàn bộ danh sách ý kiến đóng góp"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                              <span>Xóa Tất Cả Hộp Thư Ý Kiến</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-center space-y-1">
+                      <p className="text-xs font-bold text-emerald-950">
+                        {pendingFeedbackCount > 0
+                          ? `Hiện có ${pendingFeedbackCount} ý kiến đóng góp / liên hệ mới đang chờ tiếp nhận.`
+                          : 'Hộp thư tiếp nhận ý kiến đóng góp của nhà trường đang hoạt động.'}
+                      </p>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Nhà trường trân trọng tiếp nhận mọi ý kiến đóng góp của quý phụ huynh và sẽ sớm phản hồi.
+                      </p>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Teacher Direct-Publishing Content Button (shown ONLY when granted active RBAC permissions) */}
             {canOpenTeacherWorkspace && (

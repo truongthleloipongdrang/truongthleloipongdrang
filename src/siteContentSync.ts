@@ -193,9 +193,10 @@ export function loadSiteContent(): SiteContent {
         }
       }
 
-      // Đảm bảo giáo viên mới (Khối 3, Khối 5) được bổ sung nếu cache cũ chưa có
+      // Đảm bảo giáo viên mới (Khối 3, Khối 5) được bổ sung cho cache cũ;
+      // nếu quản trị viên đã chủ động quản lý/xóa (contentManaged === true), tôn trọng danh sách đã lưu.
       let mergedTeachers = parsed.teachers || INITIAL_SITE_CONTENT.teachers;
-      if (Array.isArray(parsed.teachers)) {
+      if (Array.isArray(parsed.teachers) && !parsed.contentManaged) {
         const existingTeacherIds = new Set(parsed.teachers.map((t: any) => t.id));
         const missingTeachers = INITIAL_SITE_CONTENT.teachers.filter((t) => !existingTeacherIds.has(t.id));
         if (missingTeachers.length > 0) {
@@ -203,9 +204,9 @@ export function loadSiteContent(): SiteContent {
         }
       }
 
-      // Đảm bảo tin tức mới (bao gồm tin chia sẻ báo chí) được bổ sung và không làm mất tin người dùng đã tạo
+      // Đảm bảo tin tức mặc định không bị hồi sinh sau khi quản trị viên đã xóa/cập nhật (contentManaged === true)
       let mergedNews = parsed.news || INITIAL_SITE_CONTENT.news;
-      if (Array.isArray(parsed.news)) {
+      if (Array.isArray(parsed.news) && !parsed.contentManaged) {
         const existingNewsIds = new Set(parsed.news.map((n: any) => n.id));
         const missingNews = INITIAL_SITE_CONTENT.news.filter((n) => !existingNewsIds.has(n.id));
         if (missingNews.length > 0) {
