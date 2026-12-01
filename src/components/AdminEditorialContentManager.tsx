@@ -22,6 +22,10 @@ import {
   Star,
   Trash2,
   UserCheck,
+  Video,
+  Play,
+  ArrowUp,
+  ArrowDown,
   X,
 } from 'lucide-react';
 import {
@@ -53,10 +57,21 @@ import {
   saveEditorialSectionContent,
 } from '../rbacStore';
 import { getOnlineSession, isOnlineAuthenticated } from '../onlineStore';
-import { GalleryAlbumPhoto, SiteContent } from '../types';
+import { ArticleBlock, GalleryAlbumPhoto, SiteContent } from '../types';
 import { ALLOWED_DOCUMENT_FILE_TYPES, validateDocumentUrl } from '../urlValidation';
-import { parseYouTubeUrl, validateHttpsImageUrl } from '../mediaHelpers';
+import { validateHttpsImageUrl } from '../mediaHelpers';
 import { ImageUrlPreview } from './ImageUrlPreview';
+import { MultimediaArticleEditor } from './MultimediaArticleEditor';
+import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
+import {
+  buildVideoAttachmentFromUrl,
+  convertPlainTextToBlocks,
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  parseArticleContentPayload,
+  parseVideoUrl,
+  resolveSafePosterForVideos,
+} from '../videoHelpers';
 
 export type EditorialSectionFilter =
   | 'all'
@@ -151,11 +166,20 @@ function getEditingTargetMeta(target: EditingTarget): {
   if (target.kind === 'gallery') {
     const catLabel =
       GALLERY_CATEGORIES.find((c) => c.id === target.item.category)?.label || target.item.category;
+    const isStandaloneVid =
+      target.item.itemType === 'photo' &&
+      (target.item.mediaType === 'video' || Boolean(target.item.video || target.item.videoUrl));
     return {
       collectionName: 'galleryItems',
       docId: target.item.id,
       originalTitle: target.item.title,
-      categoryLabel: `${target.item.itemType === 'album' ? 'Album ảnh' : 'Thư viện ảnh'} • ${catLabel}`,
+      categoryLabel: `${
+        target.item.itemType === 'album'
+          ? 'Album ảnh & video'
+          : isStandaloneVid
+          ? 'Video thư viện'
+          : 'Thư viện ảnh'
+      } • ${catLabel}`,
     };
   }
   if (target.kind === 'documents') {
@@ -252,6 +276,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
   const [newsCategory, setNewsCategory] = useState<FirestoreNewsItem['category']>('tin-tuc');
   const [newsSummary, setNewsSummary] = useState('');
   const [newsContent, setNewsContent] = useState('');
+  const [newsBlocks, setNewsBlocks] = useState<ArticleBlock[]>([]);
   const [newsImageUrl, setNewsImageUrl] = useState('');
   const [newsDate, setNewsDate] = useState('');
   const [newsAuthor, setNewsAuthor] = useState('');
@@ -265,6 +290,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
   const [actDate, setActDate] = useState('');
   const [actDesc, setActDesc] = useState('');
   const [actContent, setActContent] = useState('');
+  const [actBlocks, setActBlocks] = useState<ArticleBlock[]>([]);
   const [actImageUrl, setActImageUrl] = useState('');
   const [actExtraImagesText, setActExtraImagesText] = useState('');
   const [actVideoUrl, setActVideoUrl] = useState('');
@@ -274,9 +300,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
   const [galTitle, setGalTitle] = useState('');
   const [galCategory, setGalCategory] = useState('hoat-dong');
   const [galDate, setGalDate] = useState('');
+  const [galMediaType, setGalMediaType] = useState<'image' | 'video'>('image');
+  const [galVideoUrl, setGalVideoUrl] = useState('');
   const [galImageUrl, setGalImageUrl] = useState('');
   const [galCaption, setGalCaption] = useState('');
   const [galAlbumPhotos, setGalAlbumPhotos] = useState<GalleryAlbumPhoto[]>([]);
+  const [newAlbumItemType, setNewAlbumItemType] = useState<'image' | 'video'>('image');
   const [newAlbumPhotoUrl, setNewAlbumPhotoUrl] = useState('');
   const [newAlbumPhotoCaption, setNewAlbumPhotoCaption] = useState('');
 
@@ -328,10 +357,26 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
     if (target.kind === 'news') {
       const it = target.item;
+      const parsed = parseArticleContentPayload({
+        content: it.content,
+        blocks: it.blocks,
+        videos: it.videos,
+      });
+      const initialBlocks =
+        it.blocks && it.blocks.length > 0
+          ? it.blocks
+          : parsed.blocks && parsed.blocks.length > 0
+          ? parsed.blocks
+          : convertPlainTextToBlocks(parsed.plainText || it.content);
       setNewsTitle(it.title);
       setNewsCategory(it.category);
       setNewsSummary(it.summary);
-      setNewsContent(it.content);
+      setNewsContent(parsed.plainText || '');
+      setNewsBlocks(
+        initialBlocks.length > 0
+          ? initialBlocks
+          : [{ id: `blk-en-${Date.now()}`, type: 'paragraph', text: '' }]
+      );
       setNewsImageUrl(it.imageUrl);
       setNewsDate(it.date);
       setNewsAuthor(it.author);
@@ -340,23 +385,45 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
       setNewsFeatured(Boolean(it.isFeatured));
     } else if (target.kind === 'activities') {
       const it = target.item;
+      const parsed = parseArticleContentPayload({
+        content: it.content || '',
+        blocks: it.blocks,
+        videos: it.videos,
+        legacyVideoUrl: it.videoUrl,
+      });
+      const initialBlocks =
+        it.blocks && it.blocks.length > 0
+          ? it.blocks
+          : parsed.blocks && parsed.blocks.length > 0
+          ? parsed.blocks
+          : convertPlainTextToBlocks(parsed.plainText || it.content || '');
       setActTitle(it.title);
       setActCategory(it.category);
       setActDate(it.date);
       setActDesc(it.description);
-      setActContent(it.content || '');
+      setActContent(parsed.plainText || '');
+      setActBlocks(
+        initialBlocks.length > 0
+          ? initialBlocks
+          : [{ id: `blk-ea-${Date.now()}`, type: 'paragraph', text: '' }]
+      );
       setActImageUrl(it.imageUrl);
       setActExtraImagesText((it.images || []).join('\n'));
       setActVideoUrl(it.videoUrl || '');
       setActHighlight(Boolean(it.highlight));
     } else if (target.kind === 'gallery') {
       const it = target.item;
+      const isVid =
+        it.itemType === 'photo' && (it.mediaType === 'video' || Boolean(it.video || it.videoUrl));
       setGalTitle(it.title);
       setGalCategory(it.category);
       setGalDate(it.date);
+      setGalMediaType(isVid ? 'video' : 'image');
+      setGalVideoUrl(it.videoUrl || it.video?.url || it.video?.canonicalUrl || '');
       setGalImageUrl(it.imageUrl);
       setGalCaption(it.caption);
       setGalAlbumPhotos(it.photos ? [...it.photos] : []);
+      setNewAlbumItemType('image');
       setNewAlbumPhotoUrl('');
       setNewAlbumPhotoCaption('');
     } else if (target.kind === 'documents') {
@@ -383,6 +450,38 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
   const handleAddAlbumPhoto = () => {
     const url = newAlbumPhotoUrl.trim();
     if (!url) return;
+
+    if (newAlbumItemType === 'video') {
+      const built = buildVideoAttachmentFromUrl(url, {
+        title: newAlbumPhotoCaption.trim() || undefined,
+        caption: newAlbumPhotoCaption.trim() || undefined,
+      });
+      if (!built.valid || !built.video) {
+        setModalError(`Liên kết video thêm vào album không hợp lệ: ${built.error}`);
+        return;
+      }
+      setModalError(null);
+      const poster = resolveSafePosterForVideos('', [built.video]);
+      setGalAlbumPhotos((prev) => [
+        ...prev,
+        {
+          id: `av-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          mediaType: 'video',
+          imageUrl: poster,
+          videoUrl: built.video!.canonicalUrl,
+          video: built.video,
+          title: newAlbumPhotoCaption.trim() || `Video ${built.video!.platformLabel}`,
+          caption: newAlbumPhotoCaption.trim() || undefined,
+        },
+      ]);
+      if (!galImageUrl.trim()) {
+        setGalImageUrl(poster);
+      }
+      setNewAlbumPhotoUrl('');
+      setNewAlbumPhotoCaption('');
+      return;
+    }
+
     const check = validateHttpsImageUrl(url);
     if (!check.valid) {
       setModalError(`URL ảnh thêm vào album không hợp lệ: ${check.error || 'Chỉ chấp nhận đường dẫn https://'}`);
@@ -394,6 +493,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
       ...prev,
       {
         id: `ap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        mediaType: 'image',
         imageUrl: safeUrl,
         caption: newAlbumPhotoCaption.trim() || undefined,
       },
@@ -405,13 +505,35 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
     setNewAlbumPhotoCaption('');
   };
 
+  const moveAlbumPhoto = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= galAlbumPhotos.length) return;
+    setGalAlbumPhotos((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
   const validateCurrentModalForm = (): string | null => {
     if (!editingTarget) return 'Không xác định được bài viết cần chỉnh sửa.';
     if (editingTarget.kind === 'news') {
       if (!newsTitle.trim()) return 'Vui lòng nhập tiêu đề bài viết.';
-      if (!newsContent.trim()) return 'Vui lòng nhập nội dung chi tiết bài viết.';
-      const imgCheck = validateHttpsImageUrl(newsImageUrl);
-      if (!imgCheck.valid) return `URL ảnh bìa không hợp lệ: ${imgCheck.error}`;
+      const hasBody =
+        newsBlocks.some((b) => {
+          if (b.type === 'paragraph' || b.type === 'subheading') return b.text.trim().length > 0;
+          if (b.type === 'list') return b.items.some((x) => x.trim().length > 0);
+          if (b.type === 'image') return Boolean(b.imageUrl.trim());
+          if (b.type === 'video') return Boolean(b.video);
+          return false;
+        }) || newsContent.trim().length > 0;
+      if (!hasBody) return 'Vui lòng nhập nội dung chi tiết (đoạn văn, hình ảnh hoặc video).';
+      const hasAnyVideo = getAllVideosFromArticle({ blocks: newsBlocks }).length > 0;
+      if (newsImageUrl.trim() || !hasAnyVideo) {
+        const imgCheck = validateHttpsImageUrl(newsImageUrl);
+        if (!imgCheck.valid) return `URL ảnh bìa không hợp lệ: ${imgCheck.error}`;
+      }
       if (newsExternalUrl.trim()) {
         const extCheck = validateDocumentUrl(newsExternalUrl.trim());
         if (!extCheck.valid) return `Link bài báo gốc không hợp lệ: ${extCheck.error}`;
@@ -421,11 +543,15 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
     if (editingTarget.kind === 'activities') {
       if (!actTitle.trim()) return 'Vui lòng nhập tiêu đề hoạt động.';
       if (!actDesc.trim()) return 'Vui lòng nhập mô tả ngắn cho hoạt động.';
-      const imgCheck = validateHttpsImageUrl(actImageUrl);
-      if (!imgCheck.valid) return `URL ảnh bìa hoạt động không hợp lệ: ${imgCheck.error}`;
       if (actVideoUrl.trim()) {
-        const ytCheck = parseYouTubeUrl(actVideoUrl.trim());
-        if (!ytCheck.valid) return `Link video YouTube không hợp lệ: ${ytCheck.error}`;
+        const vidCheck = parseVideoUrl(actVideoUrl.trim());
+        if (!vidCheck.valid) return `Liên kết video không hợp lệ: ${vidCheck.error}`;
+      }
+      const hasAnyVideo =
+        Boolean(actVideoUrl.trim()) || getAllVideosFromArticle({ blocks: actBlocks }).length > 0;
+      if (actImageUrl.trim() || !hasAnyVideo) {
+        const imgCheck = validateHttpsImageUrl(actImageUrl);
+        if (!imgCheck.valid) return `URL ảnh bìa hoạt động không hợp lệ: ${imgCheck.error}`;
       }
       const extraLines = actExtraImagesText
         .split('\n')
@@ -441,18 +567,32 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
     }
     if (editingTarget.kind === 'gallery') {
       if (!galTitle.trim()) {
-        return `Vui lòng nhập tiêu đề ${editingTarget.item.itemType === 'album' ? 'Album ảnh' : 'Hình ảnh'}.`;
+        return `Vui lòng nhập tiêu đề ${editingTarget.item.itemType === 'album' ? 'Album' : galMediaType === 'video' ? 'Video' : 'Hình ảnh'}.`;
+      }
+      if (editingTarget.item.itemType === 'photo' && galMediaType === 'video') {
+        const vidCheck = parseVideoUrl(galVideoUrl.trim());
+        if (!vidCheck.valid) return `Liên kết video không hợp lệ: ${vidCheck.error}`;
+        if (galImageUrl.trim()) {
+          const imgCheck = validateHttpsImageUrl(galImageUrl);
+          if (!imgCheck.valid) return `URL ảnh đại diện video không hợp lệ: ${imgCheck.error}`;
+        }
+        return null;
       }
       const imgCheck = validateHttpsImageUrl(galImageUrl);
       if (!imgCheck.valid) return `URL ảnh đại diện không hợp lệ: ${imgCheck.error}`;
       if (editingTarget.item.itemType === 'album') {
         if (galAlbumPhotos.length === 0) {
-          return 'Album ảnh cần có ít nhất 1 ảnh hợp lệ bên trong.';
+          return 'Album cần có ít nhất 1 ảnh hoặc video hợp lệ bên trong.';
         }
         for (const p of galAlbumPhotos) {
-          const pCheck = validateHttpsImageUrl(p.imageUrl);
-          if (!pCheck.valid) {
-            return `Một ảnh trong album có URL không hợp lệ (${p.imageUrl.slice(0, 60)}): ${pCheck.error}`;
+          if (p.mediaType === 'video' || p.video || p.videoUrl) {
+            const vCheck = parseVideoUrl(p.videoUrl || p.video?.url || p.video?.canonicalUrl || '');
+            if (!vCheck.valid) return `Một video trong album không hợp lệ: ${vCheck.error}`;
+          } else {
+            const pCheck = validateHttpsImageUrl(p.imageUrl);
+            if (!pCheck.valid) {
+              return `Một ảnh trong album có URL không hợp lệ (${p.imageUrl.slice(0, 60)}): ${pCheck.error}`;
+            }
           }
         }
       }
@@ -493,13 +633,18 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
       if (editingTarget.kind === 'news') {
         const catMeta = NEWS_CATEGORIES.find((c) => c.id === newsCategory);
+        const cleanPlain = extractPlainTextFromArticle({
+          content: newsContent,
+          blocks: newsBlocks,
+        });
         const verifiedDoc = await saveEditorialNewsItem(
           {
             title: newsTitle,
             category: newsCategory,
             categoryLabel: catMeta?.label || 'Tin Tức Nhà Trường',
             summary: newsSummary,
-            content: newsContent,
+            content: cleanPlain,
+            blocks: newsBlocks,
             date: newsDate,
             author: newsAuthor,
             imageUrl: newsImageUrl,
@@ -519,6 +664,10 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean);
+        const cleanPlain = extractPlainTextFromArticle({
+          content: actContent,
+          blocks: actBlocks,
+        });
         const verifiedDoc = await saveEditorialActivityItem(
           {
             title: actTitle,
@@ -526,7 +675,8 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
             categoryLabel: subDef?.label || 'Hoạt động',
             date: actDate,
             description: actDesc,
-            content: actContent,
+            content: cleanPlain,
+            blocks: actBlocks,
             imageUrl: actImageUrl,
             images: extraImages,
             videoUrl: actVideoUrl.trim() || undefined,
@@ -541,6 +691,11 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         const verifiedDoc = await saveEditorialGalleryItem(
           {
             itemType: editingTarget.item.itemType,
+            mediaType: editingTarget.item.itemType === 'photo' ? galMediaType : undefined,
+            videoUrl:
+              editingTarget.item.itemType === 'photo' && galMediaType === 'video'
+                ? galVideoUrl.trim()
+                : undefined,
             title: galTitle,
             category: galCategory,
             date: galDate,
@@ -790,15 +945,18 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
     if (sectionFilter === 'all' || sectionFilter === 'news') {
       for (const item of bundle.newsItems) {
+        const videoCount = getAllVideosFromArticle(item).length;
+        const cleanExcerpt =
+          item.summary || extractPlainTextFromArticle(item).slice(0, 140);
         rows.push({
           key: `news:${item.id}`,
           kind: 'news',
           collectionName: 'newsItems',
-          badgeLabel: 'Tin tức',
+          badgeLabel: videoCount > 0 ? `Tin tức (${videoCount} Video)` : 'Tin tức',
           categoryLabel: item.categoryLabel || item.category,
           id: item.id,
           title: item.title,
-          excerpt: item.summary || item.content.slice(0, 140),
+          excerpt: cleanExcerpt,
           imageUrl: item.imageUrl,
           dateLabel: item.date,
           authorDisplay: item.author || item.authorEmail,
@@ -818,11 +976,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
     if (sectionFilter === 'all' || sectionFilter === 'activities') {
       for (const item of bundle.activityItems) {
+        const videoCount = getAllVideosFromArticle(item).length;
         rows.push({
           key: `activities:${item.id}`,
           kind: 'activities',
           collectionName: 'activityItems',
-          badgeLabel: 'Hoạt động',
+          badgeLabel: videoCount > 0 ? `Hoạt động (${videoCount} Video)` : 'Hoạt động',
           categoryLabel: item.categoryLabel || item.category,
           id: item.id,
           title: item.title,
@@ -846,18 +1005,33 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
     if (sectionFilter === 'all' || sectionFilter === 'gallery') {
       for (const item of bundle.galleryItems) {
+        const isStandaloneVid =
+          item.itemType === 'photo' && (item.mediaType === 'video' || Boolean(item.video || item.videoUrl));
+        const albumVideos =
+          item.itemType === 'album'
+            ? (item.photos || []).filter((p) => p.mediaType === 'video' || Boolean(p.video || p.videoUrl)).length
+            : 0;
         rows.push({
           key: `gallery:${item.id}`,
           kind: 'gallery',
           collectionName: 'galleryItems',
-          badgeLabel: item.itemType === 'album' ? 'Album ảnh' : 'Thư viện ảnh',
+          badgeLabel:
+            item.itemType === 'album'
+              ? albumVideos > 0
+                ? 'Album ảnh & video'
+                : 'Album ảnh'
+              : isStandaloneVid
+              ? `Video (${item.video?.platformLabel || 'Đa nền tảng'})`
+              : 'Thư viện ảnh',
           categoryLabel:
             GALLERY_CATEGORIES.find((c) => c.id === item.category)?.label || item.category,
           id: item.id,
           title: item.title,
           excerpt:
             item.itemType === 'album'
-              ? `${item.photos?.length || 0} ảnh • ${item.caption || 'Không có mô tả'}`
+              ? `${item.photos?.length || 0} mục${albumVideos > 0 ? ` (${albumVideos} video)` : ''} • ${item.caption || 'Không có mô tả'}`
+              : isStandaloneVid
+              ? `${item.video?.platformLabel || 'Video'} • ${item.caption || item.videoUrl || ''}`
               : item.caption || 'Ảnh thư viện',
           imageUrl: item.imageUrl,
           dateLabel: item.date,
@@ -962,9 +1136,9 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
     return validateDocumentUrl(docUrl);
   }, [editingTarget, docUrl]);
 
-  const liveYouTubeCheck = useMemo(() => {
+  const liveActVideoCheck = useMemo(() => {
     if (!editingTarget || editingTarget.kind !== 'activities' || !actVideoUrl.trim()) return null;
-    return parseYouTubeUrl(actVideoUrl.trim());
+    return parseVideoUrl(actVideoUrl.trim());
   }, [editingTarget, actVideoUrl]);
 
   if (isPreviewMode) {
@@ -999,7 +1173,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         aria-labelledby="editorial-edit-modal-title"
         className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
       >
-        <div className="bg-white rounded-2xl shadow-2xl border border-emerald-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="bg-white rounded-2xl shadow-2xl border border-emerald-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
           {/* Sticky Modal Header */}
           <div className="bg-emerald-950 text-white px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 shrink-0">
             <div className="min-w-0">
@@ -1249,15 +1423,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nội dung chi tiết *
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Nội dung chi tiết đa phương tiện (Văn bản, Hình ảnh ImageKit, Video đa nền tảng) *
                   </label>
-                  <textarea
-                    rows={6}
-                    value={newsContent}
-                    onChange={(e) => setNewsContent(e.target.value)}
-                    disabled={saving}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white leading-relaxed"
+                  <MultimediaArticleEditor
+                    blocks={newsBlocks}
+                    onChangeBlocks={setNewsBlocks}
                   />
                 </div>
 
@@ -1366,30 +1537,35 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Link video YouTube (tùy chọn)
+                    Video nổi bật đa nền tảng (tùy chọn — YouTube, Shorts, TikTok, Facebook, Vimeo, Drive)
                   </label>
                   <input
                     type="url"
                     value={actVideoUrl}
                     onChange={(e) => setActVideoUrl(e.target.value)}
                     disabled={saving}
-                    placeholder="https://www.youtube.com/watch?v=..."
+                    placeholder="Dán URL video HTTPS..."
                     className={`w-full border rounded-xl px-3 py-2 text-xs font-mono bg-white ${
-                      liveYouTubeCheck && !liveYouTubeCheck.valid
+                      liveActVideoCheck && !liveActVideoCheck.valid
                         ? 'border-red-400 bg-red-50/40'
                         : 'border-slate-300'
                     }`}
                   />
-                  {liveYouTubeCheck && !liveYouTubeCheck.valid && (
+                  {liveActVideoCheck && !liveActVideoCheck.valid && (
                     <p className="text-[11px] font-semibold text-red-700 mt-1">
-                      {liveYouTubeCheck.error}
+                      {liveActVideoCheck.error}
+                    </p>
+                  )}
+                  {liveActVideoCheck?.valid && (
+                    <p className="text-[11px] font-bold text-emerald-700 mt-1">
+                      ✓ Đã nhận diện: {liveActVideoCheck.platformLabel} ({liveActVideoCheck.aspectRatio})
                     </p>
                   )}
                 </div>
 
                 <div className="sm:col-span-2 space-y-2">
                   <label className="block text-xs font-bold text-slate-700">
-                    URL ảnh bìa ImageKit.io (https://...) *
+                    URL ảnh bìa ImageKit.io (https://... — có thể bỏ trống nếu có video)
                   </label>
                   <input
                     type="url"
@@ -1397,12 +1573,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                     onChange={(e) => setActImageUrl(e.target.value)}
                     disabled={saving}
                     className={`w-full border rounded-xl px-3 py-2 text-xs font-mono bg-white ${
-                      liveImageCheck && !liveImageCheck.valid
+                      actImageUrl.trim() && liveImageCheck && !liveImageCheck.valid
                         ? 'border-red-400 bg-red-50/40'
                         : 'border-slate-300'
                     }`}
                   />
-                  {liveImageCheck && !liveImageCheck.valid && (
+                  {actImageUrl.trim() && liveImageCheck && !liveImageCheck.valid && (
                     <p className="text-[11px] font-semibold text-red-700">{liveImageCheck.error}</p>
                   )}
                   <ImageUrlPreview url={actImageUrl} aspectClass="h-44" compact />
@@ -1420,15 +1596,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nội dung chi tiết
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Nội dung chi tiết đa phương tiện (Ảnh ImageKit, Video đa nền tảng, Văn bản)
                   </label>
-                  <textarea
-                    rows={5}
-                    value={actContent}
-                    onChange={(e) => setActContent(e.target.value)}
-                    disabled={saving}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white leading-relaxed"
+                  <MultimediaArticleEditor
+                    blocks={actBlocks}
+                    onChangeBlocks={setActBlocks}
                   />
                 </div>
 
@@ -1523,9 +1696,70 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                   </select>
                 </div>
 
+                {editingTarget.item.itemType === 'photo' && (
+                  <div className="sm:col-span-2 flex items-center gap-2 pt-1">
+                    <span className="text-xs font-bold text-slate-700">Loại nội dung:</span>
+                    <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-xs font-bold">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setGalMediaType('image')}
+                        className={`px-3 py-1 rounded-md cursor-pointer ${
+                          galMediaType === 'image' ? 'bg-white text-emerald-800 shadow-2xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Ảnh đơn
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setGalMediaType('video')}
+                        className={`px-3 py-1 rounded-md cursor-pointer ${
+                          galMediaType === 'video' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Video đơn
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {editingTarget.item.itemType === 'photo' && galMediaType === 'video' && (
+                  <div className="sm:col-span-2 space-y-2 bg-rose-50/40 border border-rose-200 rounded-xl p-3">
+                    <label className="block text-xs font-bold text-rose-900">
+                      Đường dẫn Video đa nền tảng (YouTube, Shorts, TikTok, Facebook, Vimeo, Google Drive) *
+                    </label>
+                    <input
+                      type="url"
+                      value={galVideoUrl}
+                      onChange={(e) => setGalVideoUrl(e.target.value)}
+                      disabled={saving}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono bg-white"
+                    />
+                    {galVideoUrl.trim() && (() => {
+                      const built = buildVideoAttachmentFromUrl(galVideoUrl.trim(), {
+                        title: galTitle || undefined,
+                        thumbnailUrl: galImageUrl.trim() || undefined,
+                      });
+                      if (!built.valid || !built.video) {
+                        return <p className="text-[11px] font-semibold text-red-700">{built.error}</p>;
+                      }
+                      return (
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold text-emerald-700">
+                            ✓ Nhận diện: {built.video.platformLabel} • {built.video.aspectRatio}
+                          </div>
+                          <ResponsiveVideoPlayer video={built.video} eager hideCaption />
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 <div className="sm:col-span-2 space-y-2">
                   <label className="block text-xs font-bold text-slate-700">
-                    URL ảnh đại diện ImageKit.io (https://...) *
+                    URL ảnh đại diện ImageKit.io (https://...{galMediaType === 'video' ? ' — tùy chọn cho video' : ' *'})
                   </label>
                   <input
                     type="url"
@@ -1533,15 +1767,15 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                     onChange={(e) => setGalImageUrl(e.target.value)}
                     disabled={saving}
                     className={`w-full border rounded-xl px-3 py-2 text-xs font-mono bg-white ${
-                      liveImageCheck && !liveImageCheck.valid
+                      galImageUrl.trim() && liveImageCheck && !liveImageCheck.valid
                         ? 'border-red-400 bg-red-50/40'
                         : 'border-slate-300'
                     }`}
                   />
-                  {liveImageCheck && !liveImageCheck.valid && (
+                  {galImageUrl.trim() && liveImageCheck && !liveImageCheck.valid && (
                     <p className="text-[11px] font-semibold text-red-700">{liveImageCheck.error}</p>
                   )}
-                  <ImageUrlPreview url={galImageUrl} aspectClass="h-44" compact />
+                  {galImageUrl.trim() && <ImageUrlPreview url={galImageUrl} aspectClass="h-44" compact />}
                 </div>
 
                 <div className="sm:col-span-2">
@@ -1559,8 +1793,30 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
 
                 {editingTarget.item.itemType === 'album' && (
                   <div className="sm:col-span-2 space-y-2 border-t border-slate-200 pt-3">
-                    <div className="text-xs font-extrabold text-emerald-950">
-                      Ảnh trong Album ({galAlbumPhotos.length} ảnh)
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-extrabold text-emerald-950">
+                        Ảnh &amp; Video trong Album ({galAlbumPhotos.length} mục)
+                      </div>
+                      <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setNewAlbumItemType('image')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            newAlbumItemType === 'image' ? 'bg-white text-emerald-800 shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          + Ảnh ImageKit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewAlbumItemType('video')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            newAlbumItemType === 'video' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          + Video Đa Nền Tảng
+                        </button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                       <input
@@ -1568,7 +1824,11 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                         value={newAlbumPhotoUrl}
                         onChange={(e) => setNewAlbumPhotoUrl(e.target.value)}
                         disabled={saving}
-                        placeholder="Dán URL ImageKit.io (https://ik.imagekit.io/...)"
+                        placeholder={
+                          newAlbumItemType === 'video'
+                            ? 'Dán URL YouTube / Shorts / TikTok / Facebook / Vimeo / Drive...'
+                            : 'Dán URL ImageKit.io (https://ik.imagekit.io/...)'
+                        }
                         className="sm:col-span-6 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-mono bg-white"
                       />
                       <input
@@ -1576,7 +1836,7 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                         value={newAlbumPhotoCaption}
                         onChange={(e) => setNewAlbumPhotoCaption(e.target.value)}
                         disabled={saving}
-                        placeholder="Chú thích ảnh (tùy chọn)"
+                        placeholder="Chú thích (tùy chọn)"
                         className="sm:col-span-4 border border-slate-300 rounded-xl px-3 py-1.5 text-xs bg-white"
                       />
                       <button
@@ -1590,47 +1850,84 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
                       </button>
                     </div>
                     {galAlbumPhotos.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-                        {galAlbumPhotos.map((photo, idx) => (
-                          <div
-                            key={photo.id || idx}
-                            className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2"
-                          >
-                            <img
-                              src={photo.imageUrl}
-                              alt={photo.caption || `Ảnh ${idx + 1}`}
-                              className="w-12 h-12 rounded-lg object-cover shrink-0 border border-slate-200"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[11px] font-semibold text-slate-800 truncate">
-                                {photo.caption || `Ảnh #${idx + 1}`}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                        {galAlbumPhotos.map((photo, idx) => {
+                          const isVid = photo.mediaType === 'video' || Boolean(photo.video || photo.videoUrl);
+                          return (
+                            <div
+                              key={photo.id || idx}
+                              className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2"
+                            >
+                              <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200">
+                                <img
+                                  src={photo.imageUrl}
+                                  alt={photo.caption || `Mục ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                {isVid && (
+                                  <span className="absolute inset-0 bg-slate-900/45 flex items-center justify-center">
+                                    <Play className="w-4 h-4 text-white fill-white" />
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[10px] font-mono text-slate-400 truncate">
-                                {photo.imageUrl}
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] font-semibold text-slate-800 truncate flex items-center gap-1">
+                                  {isVid && (
+                                    <span className="bg-rose-100 text-rose-800 text-[9px] font-bold px-1.5 py-0.2 rounded">
+                                      {photo.video?.platformLabel || 'Video'}
+                                    </span>
+                                  )}
+                                  <span className="truncate">{photo.caption || photo.title || `Mục #${idx + 1}`}</span>
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400 truncate">
+                                  {isVid ? photo.videoUrl || photo.video?.canonicalUrl : photo.imageUrl}
+                                </div>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={saving || idx === 0}
+                                    onClick={() => moveAlbumPhoto(idx, -1)}
+                                    className="p-0.5 rounded bg-white border border-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer"
+                                    title="Lên"
+                                  >
+                                    <ArrowUp className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving || idx === galAlbumPhotos.length - 1}
+                                    onClick={() => moveAlbumPhoto(idx, 1)}
+                                    className="p-0.5 rounded bg-white border border-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer"
+                                    title="Xuống"
+                                  >
+                                    <ArrowDown className="w-3 h-3" />
+                                  </button>
+                                </div>
+                                {!isVid && (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => setGalImageUrl(photo.imageUrl)}
+                                    className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer disabled:opacity-50"
+                                  >
+                                    Đặt bìa
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() =>
+                                    setGalAlbumPhotos((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer disabled:opacity-50"
+                                >
+                                  Xóa
+                                </button>
                               </div>
                             </div>
-                            <div className="flex flex-col gap-1 shrink-0">
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => setGalImageUrl(photo.imageUrl)}
-                                className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer disabled:opacity-50"
-                              >
-                                Đặt bìa
-                              </button>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() =>
-                                  setGalAlbumPhotos((prev) => prev.filter((_, i) => i !== idx))
-                                }
-                                className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer disabled:opacity-50"
-                              >
-                                Xóa
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>

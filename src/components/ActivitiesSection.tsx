@@ -20,8 +20,13 @@ import {
   Search,
 } from 'lucide-react';
 import { ActivityItem, EditableCardPayload } from '../types';
-import { getActivityCategoryLabel, parseYouTubeUrl } from '../mediaHelpers';
+import { getActivityCategoryLabel } from '../mediaHelpers';
 import { matchesVietnameseSearch } from '../searchUtils';
+import {
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+} from '../videoHelpers';
+import { RichArticleRenderer } from './RichArticleRenderer';
 
 interface ActivitiesSectionProps {
   activities: ActivityItem[];
@@ -86,10 +91,15 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
 
   const filtered = activities.filter((a) => {
     const matchesCat = filterCategory === 'all' || a.category === filterCategory;
+    const searchableBody = extractPlainTextFromArticle({
+      content: a.content,
+      blocks: a.blocks,
+      videos: a.videos,
+    });
     const matchesQuery = matchesVietnameseSearch(searchTerm, [
       a.title,
       a.description,
-      a.content,
+      searchableBody,
       a.categoryLabel,
       getActivityCategoryLabel(a.category),
       a.category,
@@ -107,9 +117,14 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       )
     : [];
 
-  const selectedYouTube = selectedActivity?.videoUrl
-    ? parseYouTubeUrl(selectedActivity.videoUrl)
-    : null;
+  const selectedVideos = selectedActivity
+    ? getAllVideosFromArticle({
+        content: selectedActivity.content,
+        blocks: selectedActivity.blocks,
+        videos: selectedActivity.videos,
+        legacyVideoUrl: selectedActivity.videoUrl,
+      })
+    : [];
 
   return (
     <div className="space-y-10 py-8 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
@@ -210,7 +225,14 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((act) => {
             const extraPhotosCount = Array.isArray(act.images) ? act.images.length : 0;
-            const hasVideo = Boolean(act.videoUrl && parseYouTubeUrl(act.videoUrl).embedUrl);
+            const actVideos = getAllVideosFromArticle({
+              content: act.content,
+              blocks: act.blocks,
+              videos: act.videos,
+              legacyVideoUrl: act.videoUrl,
+            });
+            const videoCount = actVideos.length;
+            const hasVideo = videoCount > 0;
 
             return (
               <div
@@ -304,7 +326,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                         {hasVideo && (
                           <span className="bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1 backdrop-blur-xs">
                             <Video className="w-3 h-3" />
-                            <span>Video</span>
+                            <span>{videoCount > 1 ? `${videoCount} Video` : 'Video'}</span>
                           </span>
                         )}
                       </div>
@@ -438,28 +460,22 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                 </p>
               </div>
 
-              {selectedActivity.content && selectedActivity.content !== selectedActivity.description && (
-                <div className="text-sm text-slate-800 leading-relaxed space-y-3 whitespace-pre-line pt-1">
-                  {selectedActivity.content}
-                </div>
-              )}
-
-              {/* Embedded YouTube video if provided */}
-              {selectedYouTube?.valid && selectedYouTube.embedUrl && (
-                <div className="space-y-2 pt-1">
-                  <div className="text-xs font-bold text-slate-700 uppercase flex items-center gap-1.5">
-                    <Video className="w-4 h-4 text-red-600" />
-                    <span>Video hoạt động</span>
-                  </div>
-                  <div className="aspect-video w-full rounded-2xl overflow-hidden border border-slate-200 bg-black shadow-xs">
-                    <iframe
-                      src={selectedYouTube.embedUrl}
-                      title={selectedActivity.title}
-                      className="w-full h-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  </div>
+              {/* Rich multimedia body (paragraphs, images, multi-platform videos — supports photo-only, video-only, and mixed) */}
+              {(selectedActivity.content ||
+                (selectedActivity.blocks && selectedActivity.blocks.length > 0) ||
+                selectedVideos.length > 0) && (
+                <div className="pt-1">
+                  <RichArticleRenderer
+                    content={
+                      selectedActivity.content &&
+                      selectedActivity.content !== selectedActivity.description
+                        ? selectedActivity.content
+                        : ''
+                    }
+                    blocks={selectedActivity.blocks}
+                    videos={selectedActivity.videos}
+                    legacyVideoUrl={selectedActivity.videoUrl}
+                  />
                 </div>
               )}
 

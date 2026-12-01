@@ -23,6 +23,10 @@ import {
   EyeOff,
   Globe,
   ShieldCheck,
+  Video,
+  Play,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   ACTIVITY_SUB_SCOPES,
@@ -59,9 +63,20 @@ import {
   saveEditorialSectionContent,
   deleteEditorialSectionContent,
 } from '../rbacStore';
-import { GalleryAlbumPhoto, MemberUser, SiteContent } from '../types';
+import { ArticleBlock, GalleryAlbumPhoto, MemberUser, SiteContent } from '../types';
 import { ALLOWED_DOCUMENT_FILE_TYPES } from '../urlValidation';
 import { ImageUrlPreview } from './ImageUrlPreview';
+import { MultimediaArticleEditor } from './MultimediaArticleEditor';
+import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
+import {
+  buildVideoAttachmentFromUrl,
+  convertPlainTextToBlocks,
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  parseArticleContentPayload,
+  parseVideoUrl,
+  resolveSafePosterForVideos,
+} from '../videoHelpers';
 
 interface TeacherContentModalProps {
   isOpen: boolean;
@@ -190,6 +205,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const [newsCategory, setNewsCategory] = useState<FirestoreNewsItem['category']>('tin-tuc');
   const [newsSummary, setNewsSummary] = useState('');
   const [newsContent, setNewsContent] = useState('');
+  const [newsBlocks, setNewsBlocks] = useState<ArticleBlock[]>([]);
   const [newsImageUrl, setNewsImageUrl] = useState('');
   const [newsDate, setNewsDate] = useState(() => new Date().toLocaleDateString('vi-VN'));
   const [newsAuthor, setNewsAuthor] = useState(currentMember?.name || roleRecord.displayName || '');
@@ -203,6 +219,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setNewsCategory('tin-tuc');
     setNewsSummary('');
     setNewsContent('');
+    setNewsBlocks([{ id: `blk-n-${Date.now()}`, type: 'paragraph', text: '' }]);
     setNewsImageUrl('');
     setNewsDate(new Date().toLocaleDateString('vi-VN'));
     setNewsAuthor(currentMember?.name || roleRecord.displayName || roleRecord.email);
@@ -218,7 +235,23 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setNewsTitle(item.title);
     setNewsCategory(item.category);
     setNewsSummary(item.summary);
-    setNewsContent(item.content);
+    const parsedPayload = parseArticleContentPayload({
+      content: item.content,
+      blocks: item.blocks,
+      videos: item.videos,
+    });
+    const initialBlocks =
+      item.blocks && item.blocks.length > 0
+        ? item.blocks
+        : parsedPayload.blocks && parsedPayload.blocks.length > 0
+        ? parsedPayload.blocks
+        : convertPlainTextToBlocks(parsedPayload.plainText || item.content);
+    setNewsContent(parsedPayload.plainText || '');
+    setNewsBlocks(
+      initialBlocks.length > 0
+        ? initialBlocks
+        : [{ id: `blk-n-${Date.now()}`, type: 'paragraph', text: '' }]
+    );
     setNewsImageUrl(item.imageUrl);
     setNewsDate(item.date);
     setNewsAuthor(item.author);
@@ -234,13 +267,18 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setBanner(null);
     try {
       const catMeta = NEWS_CATEGORIES.find((c) => c.id === newsCategory);
+      const cleanPlain = extractPlainTextFromArticle({
+        content: newsContent,
+        blocks: newsBlocks,
+      });
       await saveEditorialNewsItem(
         {
           title: newsTitle,
           category: newsCategory,
           categoryLabel: catMeta?.label || 'Tin Tức',
           summary: newsSummary,
-          content: newsContent,
+          content: cleanPlain,
+          blocks: newsBlocks,
           date: newsDate,
           author: newsAuthor,
           imageUrl: newsImageUrl,
@@ -290,6 +328,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const [actDate, setActDate] = useState(() => new Date().toLocaleDateString('vi-VN'));
   const [actDesc, setActDesc] = useState('');
   const [actContent, setActContent] = useState('');
+  const [actBlocks, setActBlocks] = useState<ArticleBlock[]>([]);
   const [actImageUrl, setActImageUrl] = useState('');
   const [actExtraImagesText, setActExtraImagesText] = useState('');
   const [actVideoUrl, setActVideoUrl] = useState('');
@@ -302,6 +341,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setActDate(new Date().toLocaleDateString('vi-VN'));
     setActDesc('');
     setActContent('');
+    setActBlocks([{ id: `blk-a-${Date.now()}`, type: 'paragraph', text: '' }]);
     setActImageUrl('');
     setActExtraImagesText('');
     setActVideoUrl('');
@@ -316,7 +356,24 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setActCategory(item.category);
     setActDate(item.date);
     setActDesc(item.description);
-    setActContent(item.content || '');
+    const parsedPayload = parseArticleContentPayload({
+      content: item.content || '',
+      blocks: item.blocks,
+      videos: item.videos,
+      legacyVideoUrl: item.videoUrl,
+    });
+    const initialBlocks =
+      item.blocks && item.blocks.length > 0
+        ? item.blocks
+        : parsedPayload.blocks && parsedPayload.blocks.length > 0
+        ? parsedPayload.blocks
+        : convertPlainTextToBlocks(parsedPayload.plainText || item.content || '');
+    setActContent(parsedPayload.plainText || '');
+    setActBlocks(
+      initialBlocks.length > 0
+        ? initialBlocks
+        : [{ id: `blk-a-${Date.now()}`, type: 'paragraph', text: '' }]
+    );
     setActImageUrl(item.imageUrl);
     setActExtraImagesText((item.images || []).join('\n'));
     setActVideoUrl(item.videoUrl || '');
@@ -334,6 +391,10 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
+      const cleanPlain = extractPlainTextFromArticle({
+        content: actContent,
+        blocks: actBlocks,
+      });
       await saveEditorialActivityItem(
         {
           title: actTitle,
@@ -341,7 +402,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
           categoryLabel: subDef?.label || 'Hoạt động',
           date: actDate,
           description: actDesc,
-          content: actContent,
+          content: cleanPlain,
+          blocks: actBlocks,
           imageUrl: actImageUrl,
           images: extraImages,
           videoUrl: actVideoUrl.trim() || undefined,
@@ -373,26 +435,34 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const [editingGallery, setEditingGallery] = useState<FirestoreGalleryRecord | null>(null);
   const [showGalForm, setShowGalForm] = useState(false);
   const [galType, setGalType] = useState<'photo' | 'album'>('photo');
+  const [galMediaType, setGalMediaType] = useState<'image' | 'video'>('image');
+  const [galVideoUrl, setGalVideoUrl] = useState('');
   const [galTitle, setGalTitle] = useState('');
   const [galCategory, setGalCategory] = useState('hoat-dong');
   const [galDate, setGalDate] = useState(() => new Date().toLocaleDateString('vi-VN'));
   const [galImageUrl, setGalImageUrl] = useState('');
   const [galCaption, setGalCaption] = useState('');
   const [galAlbumPhotos, setGalAlbumPhotos] = useState<GalleryAlbumPhoto[]>([]);
+  const [newAlbumItemType, setNewAlbumItemType] = useState<'image' | 'video'>('image');
   const [newAlbumPhotoUrl, setNewAlbumPhotoUrl] = useState('');
   const [newAlbumPhotoCaption, setNewAlbumPhotoCaption] = useState('');
+  const [albumItemError, setAlbumItemError] = useState('');
 
-  const openGalCreate = (type: 'photo' | 'album') => {
+  const openGalCreate = (type: 'photo' | 'album', mediaType: 'image' | 'video' = 'image') => {
     setEditingGallery(null);
     setGalType(type);
+    setGalMediaType(type === 'photo' ? mediaType : 'image');
+    setGalVideoUrl('');
     setGalTitle('');
     setGalCategory('hoat-dong');
     setGalDate(new Date().toLocaleDateString('vi-VN'));
     setGalImageUrl('');
     setGalCaption('');
     setGalAlbumPhotos([]);
+    setNewAlbumItemType('image');
     setNewAlbumPhotoUrl('');
     setNewAlbumPhotoCaption('');
+    setAlbumItemError('');
     setShowGalForm(true);
     setBanner(null);
   };
@@ -400,14 +470,19 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const openGalEdit = (item: FirestoreGalleryRecord) => {
     setEditingGallery(item);
     setGalType(item.itemType);
+    const isVid = item.itemType === 'photo' && (item.mediaType === 'video' || Boolean(item.video || item.videoUrl));
+    setGalMediaType(isVid ? 'video' : 'image');
+    setGalVideoUrl(item.videoUrl || item.video?.url || item.video?.canonicalUrl || '');
     setGalTitle(item.title);
     setGalCategory(item.category);
     setGalDate(item.date);
     setGalImageUrl(item.imageUrl);
     setGalCaption(item.caption);
     setGalAlbumPhotos(item.photos ? [...item.photos] : []);
+    setNewAlbumItemType('image');
     setNewAlbumPhotoUrl('');
     setNewAlbumPhotoCaption('');
+    setAlbumItemError('');
     setShowGalForm(true);
     setBanner(null);
   };
@@ -415,10 +490,43 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
   const handleAddAlbumPhoto = () => {
     const url = newAlbumPhotoUrl.trim();
     if (!url) return;
+    setAlbumItemError('');
+
+    if (newAlbumItemType === 'video') {
+      const built = buildVideoAttachmentFromUrl(url, {
+        title: newAlbumPhotoCaption.trim() || undefined,
+        caption: newAlbumPhotoCaption.trim() || undefined,
+      });
+      if (!built.valid || !built.video) {
+        setAlbumItemError(built.error || 'Liên kết video không hợp lệ.');
+        return;
+      }
+      const poster = resolveSafePosterForVideos('', [built.video]);
+      setGalAlbumPhotos((prev) => [
+        ...prev,
+        {
+          id: `av-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          mediaType: 'video',
+          imageUrl: poster,
+          videoUrl: built.video!.canonicalUrl,
+          video: built.video,
+          title: newAlbumPhotoCaption.trim() || `Video ${built.video!.platformLabel}`,
+          caption: newAlbumPhotoCaption.trim() || undefined,
+        },
+      ]);
+      if (!galImageUrl.trim()) {
+        setGalImageUrl(poster);
+      }
+      setNewAlbumPhotoUrl('');
+      setNewAlbumPhotoCaption('');
+      return;
+    }
+
     setGalAlbumPhotos((prev) => [
       ...prev,
       {
         id: `ap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        mediaType: 'image',
         imageUrl: url,
         caption: newAlbumPhotoCaption.trim() || undefined,
       },
@@ -430,6 +538,17 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setNewAlbumPhotoCaption('');
   };
 
+  const moveAlbumEntry = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= galAlbumPhotos.length) return;
+    setGalAlbumPhotos((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
   const submitGallery = async (status: PublishStatus) => {
     setSaving(true);
     setBanner(null);
@@ -437,6 +556,8 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
       await saveEditorialGalleryItem(
         {
           itemType: galType,
+          mediaType: galType === 'photo' ? galMediaType : undefined,
+          videoUrl: galType === 'photo' && galMediaType === 'video' ? galVideoUrl.trim() : undefined,
           title: galTitle,
           category: galCategory,
           date: galDate,
@@ -452,12 +573,18 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
       setEditingGallery(null);
       await loadWorkspace();
       await onContentMutated();
+      const label =
+        galType === 'album'
+          ? 'album ảnh & video'
+          : galMediaType === 'video'
+          ? 'video'
+          : 'hình ảnh';
       setBanner({
         type: 'success',
         text:
           status === 'published'
-            ? `Đã xuất bản trực tiếp ${galType === 'album' ? 'album ảnh' : 'hình ảnh'} lên Thư Viện Ảnh!`
-            : 'Đã lưu bản nháp thư viện ảnh.',
+            ? `Đã xuất bản trực tiếp ${label} lên Thư Viện!`
+            : `Đã lưu bản nháp ${label}.`,
       });
     } catch (err: any) {
       setBanner({ type: 'error', text: err?.message || 'Không thể lưu mục Thư viện ảnh.' });
@@ -885,7 +1012,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
 
                           <div className="sm:col-span-2">
                             <label className="block text-xs font-bold text-slate-700 mb-1">
-                              URL Ảnh đại diện từ ImageKit.io (https://...) *
+                              URL Ảnh đại diện từ ImageKit.io (https://... — có thể bỏ trống nếu bài có video)
                             </label>
                             <input
                               type="url"
@@ -908,12 +1035,12 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                           </div>
 
                           <div className="sm:col-span-2">
-                            <label className="block text-xs font-bold text-slate-700 mb-1">Nội dung chi tiết *</label>
-                            <textarea
-                              rows={5}
-                              value={newsContent}
-                              onChange={(e) => setNewsContent(e.target.value)}
-                              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white"
+                            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                              Nội dung bài viết đa phương tiện (Văn bản, Hình ảnh ImageKit, Video đa nền tảng) *
+                            </label>
+                            <MultimediaArticleEditor
+                              blocks={newsBlocks}
+                              onChangeBlocks={setNewsBlocks}
                             />
                           </div>
 
@@ -990,6 +1117,12 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                     >
                                       {item.status === 'published' ? 'Công khai' : 'Bản nháp'}
                                     </span>
+                                    {getAllVideosFromArticle(item).length > 0 && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-700 px-2 py-0.5 rounded-full">
+                                        <Video className="w-3 h-3" />
+                                        {getAllVideosFromArticle(item).length} Video
+                                      </span>
+                                    )}
                                   </div>
                                   <h5 className="font-bold text-sm text-slate-900 line-clamp-1">
                                     {item.title}
@@ -1148,7 +1281,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
 
                           <div className="sm:col-span-2">
                             <label className="block text-xs font-bold text-slate-700 mb-1">
-                              URL Ảnh đại diện ImageKit.io (https://...) *
+                              URL Ảnh đại diện ImageKit.io (https://... — có thể bỏ trống nếu hoạt động có video)
                             </label>
                             <input
                               type="url"
@@ -1173,14 +1306,12 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                           </div>
 
                           <div className="sm:col-span-2">
-                            <label className="block text-xs font-bold text-slate-700 mb-1">
-                              Nội dung chi tiết hoạt động
+                            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                              Nội dung chi tiết đa phương tiện (Chèn nhiều đoạn văn, ảnh ImageKit &amp; video đa nền tảng)
                             </label>
-                            <textarea
-                              rows={4}
-                              value={actContent}
-                              onChange={(e) => setActContent(e.target.value)}
-                              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white"
+                            <MultimediaArticleEditor
+                              blocks={actBlocks}
+                              onChangeBlocks={setActBlocks}
                             />
                           </div>
 
@@ -1200,15 +1331,30 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                           <div className="space-y-3">
                             <div>
                               <label className="block text-xs font-bold text-slate-700 mb-1">
-                                Link video YouTube (tùy chọn)
+                                Video nổi bật đa nền tảng (tùy chọn — YouTube, Shorts, TikTok, Facebook, Vimeo, Drive)
                               </label>
                               <input
                                 type="url"
                                 value={actVideoUrl}
                                 onChange={(e) => setActVideoUrl(e.target.value)}
-                                placeholder="https://www.youtube.com/watch?v=..."
+                                placeholder="Dán URL video HTTPS..."
                                 className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono bg-white"
                               />
+                              {actVideoUrl.trim() && (() => {
+                                const check = parseVideoUrl(actVideoUrl.trim());
+                                if (!check.valid) {
+                                  return (
+                                    <p className="text-[11px] font-semibold text-red-700 mt-1">
+                                      {check.error}
+                                    </p>
+                                  );
+                                }
+                                return (
+                                  <p className="text-[11px] font-bold text-emerald-700 mt-1">
+                                    ✓ Đã nhận diện: {check.platformLabel} ({check.aspectRatio})
+                                  </p>
+                                );
+                              })()}
                             </div>
                             <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                               <input
@@ -1282,6 +1428,12 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                                     >
                                       {item.status === 'published' ? 'Công khai' : 'Bản nháp'}
                                     </span>
+                                    {getAllVideosFromArticle(item).length > 0 && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-700 px-2 py-0.5 rounded-full">
+                                        <Video className="w-3 h-3" />
+                                        {getAllVideosFromArticle(item).length} Video
+                                      </span>
+                                    )}
                                   </div>
                                   <h5 className="font-bold text-sm text-slate-900 line-clamp-1">
                                     {item.title}
@@ -1363,10 +1515,10 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                         </p>
                       </div>
                       {canCreateGallery && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => openGalCreate('photo')}
+                            onClick={() => openGalCreate('photo', 'image')}
                             className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-2 rounded-xl cursor-pointer"
                           >
                             <Plus className="w-4 h-4" />
@@ -1374,11 +1526,19 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                           </button>
                           <button
                             type="button"
+                            onClick={() => openGalCreate('photo', 'video')}
+                            className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold px-3 py-2 rounded-xl cursor-pointer"
+                          >
+                            <Video className="w-4 h-4" />
+                            <span>Thêm Video Đơn</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => openGalCreate('album')}
                             className="inline-flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold px-3 py-2 rounded-xl cursor-pointer"
                           >
                             <Plus className="w-4 h-4" />
-                            <span>Tạo Album Ảnh</span>
+                            <span>Tạo Album Ảnh &amp; Video</span>
                           </button>
                         </div>
                       )}
@@ -1389,9 +1549,17 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                         <div className="flex items-center justify-between">
                           <h4 className="font-extrabold text-sm text-emerald-950">
                             {editingGallery
-                              ? `Chỉnh Sửa ${galType === 'album' ? 'Album Ảnh' : 'Ảnh Thư Viện'}`
+                              ? `Chỉnh Sửa ${
+                                  galType === 'album'
+                                    ? 'Album Ảnh & Video'
+                                    : galMediaType === 'video'
+                                    ? 'Video Thư Viện'
+                                    : 'Ảnh Thư Viện'
+                                }`
                               : galType === 'album'
-                              ? 'Tạo Album Ảnh Mới'
+                              ? 'Tạo Album Ảnh & Video Mới'
+                              : galMediaType === 'video'
+                              ? 'Đăng Video Mới Lên Thư Viện'
                               : 'Đăng Ảnh Mới Lên Thư Viện'}
                           </h4>
                           <button
@@ -1406,7 +1574,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="sm:col-span-2">
                             <label className="block text-xs font-bold text-slate-700 mb-1">
-                              Tiêu đề {galType === 'album' ? 'album' : 'hình ảnh'} *
+                              Tiêu đề {galType === 'album' ? 'album' : galMediaType === 'video' ? 'video' : 'hình ảnh'} *
                             </label>
                             <input
                               type="text"
@@ -1439,9 +1607,49 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                             />
                           </div>
 
+                          {galType === 'photo' && galMediaType === 'video' && (
+                            <div className="sm:col-span-2 bg-white border border-rose-200 rounded-xl p-3 space-y-2.5">
+                              <label className="block text-xs font-bold text-rose-900">
+                                Đường dẫn Video đa nền tảng (YouTube, Shorts, TikTok, Facebook Video/Reels, Vimeo, Google Drive) *
+                              </label>
+                              <input
+                                type="url"
+                                value={galVideoUrl}
+                                onChange={(e) => setGalVideoUrl(e.target.value)}
+                                placeholder="https://www.youtube.com/watch?v=... hoặc TikTok / Facebook / Vimeo / Drive"
+                                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono bg-white"
+                              />
+                              {galVideoUrl.trim() && (() => {
+                                const built = buildVideoAttachmentFromUrl(galVideoUrl.trim(), {
+                                  title: galTitle || undefined,
+                                  thumbnailUrl: galImageUrl.trim() || undefined,
+                                });
+                                if (!built.valid || !built.video) {
+                                  return (
+                                    <p className="text-xs font-semibold text-red-700">{built.error}</p>
+                                  );
+                                }
+                                return (
+                                  <div className="space-y-2">
+                                    <div className="text-[11px] font-bold text-emerald-700">
+                                      ✓ Nhận diện: {built.video.platformLabel} • Tỷ lệ {built.video.aspectRatio}
+                                    </div>
+                                    <ResponsiveVideoPlayer video={built.video} eager hideCaption />
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          )}
+
                           <div className="sm:col-span-2">
                             <label className="block text-xs font-bold text-slate-700 mb-1">
-                              URL Ảnh {galType === 'album' ? 'đại diện album' : ''} ImageKit.io (https://...) *
+                              URL Ảnh{' '}
+                              {galType === 'album'
+                                ? 'đại diện album'
+                                : galMediaType === 'video'
+                                ? 'ảnh bìa video (tùy chọn — tự động lấy thumbnail nếu bỏ trống)'
+                                : ''}{' '}
+                              ImageKit.io (https://...){galMediaType === 'video' ? '' : ' *'}
                             </label>
                             <input
                               type="url"
@@ -1450,7 +1658,9 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                               placeholder="https://ik.imagekit.io/..."
                               className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono bg-white mb-2"
                             />
-                            <ImageUrlPreview url={galImageUrl} alt={galTitle} aspectClass="h-44" />
+                            {galImageUrl.trim() && (
+                              <ImageUrlPreview url={galImageUrl} alt={galTitle} aspectClass="h-44" />
+                            )}
                           </div>
 
                           <div className="sm:col-span-2">
@@ -1465,55 +1675,128 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
 
                           {galType === 'album' && (
                             <div className="sm:col-span-2 bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
-                              <div className="text-xs font-bold text-slate-800">
-                                Danh sách ảnh trong album ({galAlbumPhotos.length} ảnh)
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-slate-800">
+                                  Nội dung trong album ({galAlbumPhotos.length} mục — hỗ trợ kết hợp Ảnh &amp; Video)
+                                </div>
+                                <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewAlbumItemType('image');
+                                      setAlbumItemError('');
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                                      newAlbumItemType === 'image'
+                                        ? 'bg-white text-emerald-800 shadow-2xs'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
+                                    + Ảnh ImageKit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewAlbumItemType('video');
+                                      setAlbumItemError('');
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                                      newAlbumItemType === 'video'
+                                        ? 'bg-white text-rose-700 shadow-2xs'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
+                                    + Video Đa Nền Tảng
+                                  </button>
+                                </div>
                               </div>
+
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                 <input
                                   type="url"
                                   value={newAlbumPhotoUrl}
-                                  onChange={(e) => setNewAlbumPhotoUrl(e.target.value)}
-                                  placeholder="Dán URL ảnh ImageKit.io..."
+                                  onChange={(e) => {
+                                    setNewAlbumPhotoUrl(e.target.value);
+                                    setAlbumItemError('');
+                                  }}
+                                  placeholder={
+                                    newAlbumItemType === 'video'
+                                      ? 'Dán URL YouTube / Shorts / TikTok / Facebook / Vimeo / Drive...'
+                                      : 'Dán URL ảnh ImageKit.io...'
+                                  }
                                   className="sm:col-span-2 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                                 />
                                 <input
                                   type="text"
                                   value={newAlbumPhotoCaption}
                                   onChange={(e) => setNewAlbumPhotoCaption(e.target.value)}
-                                  placeholder="Chú thích ảnh (tùy chọn)"
+                                  placeholder="Chú thích (tùy chọn)"
                                   className="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
                                 />
                               </div>
+                              {albumItemError && (
+                                <p className="text-[11px] font-semibold text-red-700">{albumItemError}</p>
+                              )}
                               <button
                                 type="button"
                                 onClick={handleAddAlbumPhoto}
                                 className="inline-flex items-center gap-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>Thêm ảnh vào album</span>
+                                <span>
+                                  {newAlbumItemType === 'video' ? 'Thêm video vào album' : 'Thêm ảnh vào album'}
+                                </span>
                               </button>
 
                               {galAlbumPhotos.length > 0 && (
                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                                  {galAlbumPhotos.map((p, idx) => (
-                                    <div key={p.id || idx} className="relative border rounded-lg overflow-hidden bg-slate-50">
-                                      <img
-                                        src={p.imageUrl}
-                                        alt={p.caption || `Ảnh ${idx + 1}`}
-                                        className="w-full h-20 object-cover"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setGalAlbumPhotos((prev) => prev.filter((_, i) => i !== idx))
-                                        }
-                                        className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-0.5 cursor-pointer"
-                                        title="Xóa ảnh khỏi album"
-                                      >
-                                        <X className="w-3 h-3" />
-                                      </button>
-                                    </div>
-                                  ))}
+                                  {galAlbumPhotos.map((p, idx) => {
+                                    const isVid = p.mediaType === 'video' || Boolean(p.video || p.videoUrl);
+                                    return (
+                                      <div key={p.id || idx} className="relative border rounded-lg overflow-hidden bg-slate-50">
+                                        <img
+                                          src={p.imageUrl}
+                                          alt={p.caption || `Mục ${idx + 1}`}
+                                          className="w-full h-20 object-cover"
+                                        />
+                                        {isVid && (
+                                          <span className="absolute bottom-1 left-1 bg-rose-600/90 text-white text-[9px] font-bold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                                            <Play className="w-2.5 h-2.5 fill-white" /> Video
+                                          </span>
+                                        )}
+                                        <div className="absolute top-1 left-1 flex gap-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={idx === 0}
+                                            onClick={() => moveAlbumEntry(idx, -1)}
+                                            className="bg-slate-900/75 text-white rounded p-0.5 disabled:opacity-30 cursor-pointer"
+                                            title="Chuyển trước"
+                                          >
+                                            <ArrowUp className="w-2.5 h-2.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={idx === galAlbumPhotos.length - 1}
+                                            onClick={() => moveAlbumEntry(idx, 1)}
+                                            className="bg-slate-900/75 text-white rounded p-0.5 disabled:opacity-30 cursor-pointer"
+                                            title="Chuyển sau"
+                                          >
+                                            <ArrowDown className="w-2.5 h-2.5" />
+                                          </button>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setGalAlbumPhotos((prev) => prev.filter((_, i) => i !== idx))
+                                          }
+                                          className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-0.5 cursor-pointer"
+                                          title="Xóa khỏi album"
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>
@@ -1547,14 +1830,38 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
                       {bundle.galleryItems.map((item) => {
                         const canEdit = canEditItem(roleRecord, 'gallery', item.authorUid);
                         const canDel = canDeleteItem(roleRecord, 'gallery', item.authorUid);
+                        const isStandaloneVid =
+                          item.itemType === 'photo' && (item.mediaType === 'video' || Boolean(item.video || item.videoUrl));
+                        const albumVideoCount =
+                          item.itemType === 'album'
+                            ? (item.photos || []).filter((p) => p.mediaType === 'video' || Boolean(p.video || p.videoUrl)).length
+                            : 0;
                         return (
                           <div key={item.id} className="border border-slate-200 rounded-2xl overflow-hidden bg-white flex flex-col">
-                            <img src={item.imageUrl} alt={item.title} className="w-full h-36 object-cover" />
+                            <div className="relative">
+                              <img src={item.imageUrl} alt={item.title} className="w-full h-36 object-cover" />
+                              {isStandaloneVid && (
+                                <span className="absolute bottom-2 left-2 bg-rose-600/95 text-white text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                                  <Play className="w-3 h-3 fill-white" />
+                                  {item.video?.platformLabel || 'Video'}
+                                </span>
+                              )}
+                            </div>
                             <div className="p-3 space-y-1.5 flex-1 flex flex-col justify-between">
                               <div>
                                 <div className="flex items-center justify-between gap-1 text-[10px]">
-                                  <span className="font-bold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-full">
-                                    {item.itemType === 'album' ? `Album (${item.photos?.length || 0} ảnh)` : 'Ảnh đơn'}
+                                  <span
+                                    className={`font-bold px-2 py-0.5 rounded-full ${
+                                      isStandaloneVid
+                                        ? 'bg-rose-50 text-rose-700'
+                                        : 'bg-emerald-50 text-emerald-800'
+                                    }`}
+                                  >
+                                    {item.itemType === 'album'
+                                      ? `Album (${item.photos?.length || 0} mục${albumVideoCount > 0 ? ` • ${albumVideoCount} video` : ''})`
+                                      : isStandaloneVid
+                                      ? 'Video đơn'
+                                      : 'Ảnh đơn'}
                                   </span>
                                   <span
                                     className={`font-bold px-2 py-0.5 rounded-full ${

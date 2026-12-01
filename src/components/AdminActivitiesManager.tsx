@@ -18,16 +18,28 @@ import {
   Search,
   Star,
 } from 'lucide-react';
-import type { ActivityItem } from '../types';
+import type { ActivityItem, ArticleBlock } from '../types';
 import {
   ACTIVITY_CATEGORIES,
   getActivityCategoryLabel,
   moveArrayItem,
   parseMultipleImageUrls,
-  parseYouTubeUrl,
   validateHttpsImageUrl,
 } from '../mediaHelpers';
 import { ImageUrlPreview } from './ImageUrlPreview';
+import { MultimediaArticleEditor } from './MultimediaArticleEditor';
+import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
+import { RichArticleRenderer } from './RichArticleRenderer';
+import {
+  buildVideoAttachmentFromUrl,
+  convertPlainTextToBlocks,
+  extractPlainTextFromArticle,
+  getAllVideosFromArticle,
+  parseArticleContentPayload,
+  parseVideoUrl,
+  resolveSafePosterForVideos,
+  serializeArticleContentPayload,
+} from '../videoHelpers';
 
 interface AdminActivitiesManagerProps {
   isAdmin: boolean;
@@ -72,6 +84,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
   const [category, setCategory] = useState<string>('van-nghe');
   const [description, setDescription] = useState('');
   const [content, setContent] = useState('');
+  const [blocks, setBlocks] = useState<ArticleBlock[]>([]);
   const [imageUrl, setImageUrl] = useState('');
   const [coverLoadStatus, setCoverLoadStatus] = useState<string>('empty');
   const [extraImages, setExtraImages] = useState<string[]>([]);
@@ -99,6 +112,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     setCategory(filterCategory !== 'all' ? filterCategory : 'day-hoc');
     setDescription('');
     setContent('');
+    setBlocks([{ id: `blk-act-${Date.now()}`, type: 'paragraph', text: '' }]);
     setImageUrl('');
     setCoverLoadStatus('empty');
     setExtraImages([]);
@@ -115,7 +129,24 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     setDate(act.date || todayLabel());
     setCategory(act.category || 'day-hoc');
     setDescription(act.description || '');
-    setContent(act.content || '');
+    const parsed = parseArticleContentPayload({
+      content: act.content || '',
+      blocks: act.blocks,
+      videos: act.videos,
+      legacyVideoUrl: act.videoUrl,
+    });
+    const initialBlocks =
+      act.blocks && act.blocks.length > 0
+        ? act.blocks
+        : parsed.blocks && parsed.blocks.length > 0
+        ? parsed.blocks
+        : convertPlainTextToBlocks(parsed.plainText || act.content || '');
+    setContent(parsed.plainText || '');
+    setBlocks(
+      initialBlocks.length > 0
+        ? initialBlocks
+        : [{ id: `blk-act-${Date.now()}`, type: 'paragraph', text: '' }]
+    );
     setImageUrl(act.imageUrl || '');
     setExtraImages(Array.isArray(act.images) ? [...act.images] : []);
     setBulkExtraUrls('');
@@ -150,7 +181,6 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     const cleanTitle = title.trim();
     const cleanDate = date.trim() || todayLabel();
     const cleanDesc = description.trim();
-    const cleanContent = content.trim();
 
     if (cleanTitle.length < 3) {
       setFormError('Vui lòng nhập tiêu đề hoạt động (ít nhất 3 ký tự).');
@@ -162,13 +192,37 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
       return;
     }
 
-    const coverCheck = validateHttpsImageUrl(imageUrl);
+    let extraTopVideo = undefined;
+    if (videoUrl.trim()) {
+      const built = buildVideoAttachmentFromUrl(videoUrl.trim());
+      if (!built.valid || !built.video) {
+        setFormError(built.error || 'Liên kết video không hợp lệ.');
+        return;
+      }
+      extraTopVideo = built.video;
+    }
+
+    const extraVideos = extraTopVideo ? [extraTopVideo] : [];
+    const allVideos = getAllVideosFromArticle({
+      blocks,
+      videos: extraVideos,
+    });
+
+    const candidateCover = imageUrl.trim()
+      ? imageUrl
+      : allVideos.length > 0
+      ? resolveSafePosterForVideos('', allVideos)
+      : '';
+
+    const coverCheck = validateHttpsImageUrl(candidateCover);
     if (!coverCheck.valid || !coverCheck.normalizedUrl) {
-      setFormError(coverCheck.error || 'URL ảnh đại diện HTTPS không hợp lệ.');
+      setFormError(
+        coverCheck.error || 'URL ảnh đại diện HTTPS không hợp lệ (hoặc hãy chèn ít nhất 1 video).'
+      );
       return;
     }
 
-    if (coverLoadStatus === 'error') {
+    if (imageUrl.trim() && coverLoadStatus === 'error') {
       setFormError(
         'Ảnh đại diện không tải được từ URL này. Vui lòng kiểm tra lại liên kết ImageKit.io.'
       );
@@ -188,11 +242,12 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
       finalExtraImages = Array.from(new Set([...finalExtraImages, ...parsed.validUrls]));
     }
 
-    const ytCheck = parseYouTubeUrl(videoUrl);
-    if (!ytCheck.valid) {
-      setFormError(ytCheck.error || 'Link video YouTube không hợp lệ.');
-      return;
-    }
+    const cleanPlain = extractPlainTextFromArticle({ content, blocks });
+    const serializedContent = serializeArticleContentPayload({
+      plainContent: cleanPlain,
+      blocks,
+      videos: extraVideos,
+    });
 
     const categoryLabel = getActivityCategoryLabel(category);
 
@@ -203,10 +258,12 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
       categoryLabel,
       date: cleanDate,
       description: cleanDesc,
-      content: cleanContent || undefined,
+      content: serializedContent || undefined,
+      blocks: blocks.length > 0 ? blocks : undefined,
+      videos: extraVideos.length > 0 ? extraVideos : undefined,
       imageUrl: coverCheck.normalizedUrl,
       images: finalExtraImages.length > 0 ? finalExtraImages : undefined,
-      videoUrl: !ytCheck.isEmpty && ytCheck.watchUrl ? ytCheck.watchUrl : undefined,
+      videoUrl: allVideos[0]?.canonicalUrl,
       highlight,
     };
 
@@ -254,7 +311,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     return matchCat && matchQ;
   });
 
-  const liveVideoValidation = videoUrl.trim() ? parseYouTubeUrl(videoUrl) : null;
+  const liveVideoBuild = videoUrl.trim() ? buildVideoAttachmentFromUrl(videoUrl.trim()) : null;
 
   return (
     <div className="space-y-5">
@@ -263,10 +320,10 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
         <div>
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-emerald-700" />
-            <span>Quản Lý Hoạt Động Giáo Dục & Trải Nghiệm</span>
+            <span>Quản Lý Hoạt Động Giáo Dục &amp; Trải Nghiệm</span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Thêm hoạt động theo 7 danh mục chuẩn, dán nhiều ảnh từ ImageKit.io và đính kèm video YouTube.
+            Thêm hoạt động theo 7 danh mục chuẩn, dán nhiều ảnh từ ImageKit.io và chèn video đa nền tảng (YouTube, Shorts, TikTok, Facebook, Vimeo, Google Drive).
           </p>
         </div>
 
@@ -442,12 +499,16 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                         <Images className="w-3 h-3 text-emerald-700" />+{extraCount} ảnh
                       </span>
                     )}
-                    {act.videoUrl && (
-                      <span className="bg-red-50 text-red-700 font-semibold px-2 py-0.5 rounded inline-flex items-center gap-1">
-                        <Video className="w-3 h-3" />
-                        YouTube
-                      </span>
-                    )}
+                    {(() => {
+                      const vidCount = getAllVideosFromArticle(act).length;
+                      if (vidCount === 0) return null;
+                      return (
+                        <span className="bg-rose-50 text-rose-700 font-semibold px-2 py-0.5 rounded inline-flex items-center gap-1">
+                          <Video className="w-3 h-3" />
+                          {vidCount > 1 ? `${vidCount} Video` : 'Video'}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <h4 className="font-bold text-sm text-slate-900 line-clamp-1">{act.title}</h4>
                   <p className="text-xs text-slate-600 line-clamp-2">{act.description}</p>
@@ -518,7 +579,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
           onClick={() => setFormOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[92vh] overflow-y-auto"
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 bg-emerald-900 text-white flex items-center justify-between sticky top-0 z-10">
@@ -603,26 +664,22 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Nội dung chi tiết
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1.5">
+                  Nội dung chi tiết đa phương tiện (Văn bản, Hình ảnh ImageKit, Video đa nền tảng)
                 </label>
-                <textarea
-                  rows={4}
-                  placeholder="Bài viết chi tiết về chương trình, thành phần tham dự, kết quả đạt được..."
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                <MultimediaArticleEditor
+                  blocks={blocks}
+                  onChangeBlocks={setBlocks}
                 />
               </div>
 
               {/* Cover Image */}
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <label className="block text-xs font-bold text-slate-700 uppercase">
-                  Ảnh đại diện (URL ImageKit.io HTTPS) *
+                  Ảnh đại diện (URL ImageKit.io HTTPS — tùy chọn nếu hoạt động đã chèn video)
                 </label>
                 <input
                   type="url"
-                  required
                   placeholder="https://ik.imagekit.io/..."
                   value={imageUrl}
                   onChange={(e) => {
@@ -631,12 +688,14 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                   }}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono"
                 />
-                <ImageUrlPreview
-                  url={imageUrl}
-                  alt={title || 'Ảnh đại diện hoạt động'}
-                  aspectClass="h-44"
-                  onStatusChange={setCoverLoadStatus}
-                />
+                {imageUrl.trim() && (
+                  <ImageUrlPreview
+                    url={imageUrl}
+                    alt={title || 'Ảnh đại diện hoạt động'}
+                    aspectClass="h-44"
+                    onStatusChange={setCoverLoadStatus}
+                  />
+                )}
               </div>
 
               {/* Additional Images Gallery */}
@@ -702,14 +761,14 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                 )}
               </div>
 
-              {/* YouTube Video Link */}
+              {/* Multi-Platform Featured Video Link */}
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <label className="block text-xs font-bold text-slate-700 uppercase">
-                  Link video YouTube (tùy chọn)
+                  Video nổi bật đa nền tảng (tùy chọn — YouTube, Shorts, TikTok, Facebook, Vimeo, Drive)
                 </label>
                 <input
                   type="url"
-                  placeholder="https://www.youtube.com/watch?v=... hoặc https://youtu.be/..."
+                  placeholder="Dán đường dẫn video HTTPS (có thể thêm nhiều video hơn ngay trong trình soạn thảo phía trên)..."
                   value={videoUrl}
                   onChange={(e) => {
                     setVideoUrl(e.target.value);
@@ -717,18 +776,15 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                   }}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono"
                 />
-                {liveVideoValidation && !liveVideoValidation.valid && (
-                  <p className="text-xs text-red-600 font-semibold">{liveVideoValidation.error}</p>
+                {liveVideoBuild && !liveVideoBuild.valid && (
+                  <p className="text-xs text-red-600 font-semibold">{liveVideoBuild.error}</p>
                 )}
-                {liveVideoValidation?.valid && liveVideoValidation.embedUrl && (
-                  <div className="aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-black">
-                    <iframe
-                      src={liveVideoValidation.embedUrl}
-                      title="Xem trước video YouTube"
-                      className="w-full h-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
+                {liveVideoBuild?.valid && liveVideoBuild.video && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold text-emerald-700">
+                      ✓ Đã nhận diện: {liveVideoBuild.video.platformLabel} ({liveVideoBuild.video.aspectRatio})
+                    </p>
+                    <ResponsiveVideoPlayer video={liveVideoBuild.video} eager hideCaption />
                   </div>
                 )}
               </div>
@@ -842,11 +898,12 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
               <p className="text-sm font-semibold text-slate-700 bg-emerald-50 border-l-4 border-emerald-600 p-3.5 rounded-r-xl">
                 {previewItem.description}
               </p>
-              {previewItem.content && (
-                <div className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                  {previewItem.content}
-                </div>
-              )}
+              <RichArticleRenderer
+                content={previewItem.content}
+                blocks={previewItem.blocks}
+                videos={previewItem.videos}
+                legacyVideoUrl={previewItem.videoUrl}
+              />
 
               {previewItem.images && previewItem.images.length > 0 && (
                 <div className="space-y-2">
@@ -871,25 +928,6 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
                   </div>
                 </div>
               )}
-
-              {(() => {
-                const yt = parseYouTubeUrl(previewItem.videoUrl);
-                if (!yt.valid || !yt.embedUrl) return null;
-                return (
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-bold text-slate-700 uppercase">Video hoạt động</div>
-                    <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-slate-200">
-                      <iframe
-                        src={yt.embedUrl}
-                        title={previewItem.title}
-                        className="w-full h-full"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                        allowFullScreen
-                      />
-                    </div>
-                  </div>
-                );
-              })()}
             </div>
           </div>
         </div>

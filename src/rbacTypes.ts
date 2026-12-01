@@ -5,6 +5,7 @@ import type {
   GalleryCategory,
   GalleryItem,
   NewsItem,
+  VideoAttachment,
 } from './types';
 
 export type RbacRole = 'super_admin' | 'admin' | 'editor' | 'member' | 'viewer';
@@ -316,6 +317,9 @@ export interface FirestoreActivityItem extends ActivityItem {
 export interface FirestoreGalleryRecord {
   id: string;
   itemType: 'photo' | 'album';
+  mediaType?: 'image' | 'video';
+  videoUrl?: string;
+  video?: VideoAttachment;
   title: string;
   category: GalleryCategory;
   date: string;
@@ -571,6 +575,9 @@ export function toGalleryItemFromFirestore(rec: FirestoreGalleryRecord): Gallery
     imageUrl: rec.imageUrl,
     caption: rec.caption,
     date: rec.date,
+    mediaType: rec.mediaType || (rec.video ? 'video' : 'image'),
+    ...(rec.videoUrl ? { videoUrl: rec.videoUrl } : {}),
+    ...(rec.video ? { video: rec.video } : {}),
     order: rec.order,
     authorUid: rec.authorUid,
     authorEmail: rec.authorEmail,

@@ -2,7 +2,16 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirebaseConfig, getOnlineSession, getValidIdToken, isFirebaseConfigured } from './onlineStore';
 import { isTrustedPreviewEnvironment } from './authEnvironment';
-import { validateHttpsImageUrl, parseYouTubeUrl } from './mediaHelpers';
+import { validateHttpsImageUrl } from './mediaHelpers';
+import {
+  buildVideoAttachmentFromUrl,
+  getAllVideosFromArticle,
+  parseArticleContentPayload,
+  parseGalleryPhotosJsonField,
+  resolveSafePosterForVideos,
+  serializeArticleContentPayload,
+  serializeGalleryVideoMeta,
+} from './videoHelpers';
 import { validateDocumentUrl } from './urlValidation';
 import type {
   ActivityCategorySlug,
@@ -23,7 +32,7 @@ import type {
   UserRoleRecord,
 } from './rbacTypes';
 import { sanitizePermissionMatrix } from './rbacTypes';
-import type { GalleryAlbumPhoto } from './types';
+import type { ArticleBlock, GalleryAlbumPhoto, VideoAttachment } from './types';
 
 interface ActiveActorContext {
   idToken: string;
@@ -1125,13 +1134,17 @@ export async function deleteRoleInvitationForSuperAdmin(inviteId: string): Promi
  * ============================================================================ */
 
 function parseNewsDoc(d: Record<string, any>): FirestoreNewsItem {
+  const rawContent = String(d.content || '');
+  const parsedMedia = parseArticleContentPayload({ content: rawContent });
   return {
     id: String(d.id || d._docId || ''),
     title: String(d.title || ''),
     category: (d.category || 'tin-tuc') as FirestoreNewsItem['category'],
     categoryLabel: String(d.categoryLabel || 'Tin Tức'),
     summary: String(d.summary || ''),
-    content: String(d.content || ''),
+    content: rawContent,
+    ...(parsedMedia.blocks.length > 0 ? { blocks: parsedMedia.blocks } : {}),
+    ...(parsedMedia.videos.length > 0 ? { videos: parsedMedia.videos } : {}),
     date: String(d.date || ''),
     author: String(d.author || ''),
     imageUrl: String(d.imageUrl || ''),
@@ -1151,6 +1164,12 @@ function parseNewsDoc(d: Record<string, any>): FirestoreNewsItem {
 }
 
 function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
+  const rawContent = d.content ? String(d.content) : undefined;
+  const legacyVideoUrl = d.videoUrl ? String(d.videoUrl) : undefined;
+  const parsedMedia = parseArticleContentPayload({
+    content: rawContent,
+    legacyVideoUrl,
+  });
   return {
     id: String(d.id || d._docId || ''),
     title: String(d.title || ''),
@@ -1158,10 +1177,12 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
     categoryLabel: String(d.categoryLabel || 'Dạy học & STEM'),
     date: String(d.date || ''),
     description: String(d.description || ''),
-    content: d.content ? String(d.content) : undefined,
+    content: rawContent,
+    ...(parsedMedia.blocks.length > 0 ? { blocks: parsedMedia.blocks } : {}),
+    ...(parsedMedia.videos.length > 0 ? { videos: parsedMedia.videos } : {}),
     imageUrl: String(d.imageUrl || ''),
     images: Array.isArray(d.images) ? d.images.map(String) : undefined,
-    videoUrl: d.videoUrl ? String(d.videoUrl) : undefined,
+    videoUrl: legacyVideoUrl,
     highlight: Boolean(d.highlight),
     order: typeof d.order === 'number' ? d.order : undefined,
     authorUid: String(d.authorUid || ''),
@@ -1176,24 +1197,22 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
 }
 
 function parseGalleryDoc(d: Record<string, any>): FirestoreGalleryRecord {
-  let photos: GalleryAlbumPhoto[] | undefined;
-  if (typeof d.photosJson === 'string' && d.photosJson.trim()) {
-    try {
-      const parsed = JSON.parse(d.photosJson);
-      if (Array.isArray(parsed)) photos = parsed;
-    } catch {
-      photos = [];
-    }
-  }
+  const parsedJson = parseGalleryPhotosJsonField(d.photosJson);
+  const itemType = d.itemType === 'album' ? 'album' : 'photo';
+  const standaloneVideo = itemType === 'photo' ? parsedJson.standaloneVideo : undefined;
   return {
     id: String(d.id || d._docId || ''),
-    itemType: d.itemType === 'album' ? 'album' : 'photo',
+    itemType,
+    mediaType: itemType === 'photo' ? (standaloneVideo ? 'video' : 'image') : undefined,
+    ...(standaloneVideo
+      ? { video: standaloneVideo, videoUrl: standaloneVideo.canonicalUrl }
+      : {}),
     title: String(d.title || ''),
     category: String(d.category || 'hoat-dong'),
     date: String(d.date || ''),
     imageUrl: String(d.imageUrl || ''),
     caption: String(d.caption || ''),
-    photos,
+    photos: itemType === 'album' ? parsedJson.photos || [] : undefined,
     order: typeof d.order === 'number' ? d.order : undefined,
     authorUid: String(d.authorUid || ''),
     authorEmail: String(d.authorEmail || ''),
@@ -1419,6 +1438,8 @@ export async function saveEditorialNewsItem(
     categoryLabel: string;
     summary: string;
     content: string;
+    blocks?: ArticleBlock[];
+    videos?: VideoAttachment[];
     date: string;
     author: string;
     imageUrl: string;
@@ -1436,10 +1457,29 @@ export async function saveEditorialNewsItem(
 
   const title = input.title.trim();
   if (title.length < 3) throw new Error('Tiêu đề bài viết phải có ít nhất 3 ký tự.');
-  const content = input.content.trim();
-  if (content.length < 3) throw new Error('Nội dung bài viết không được để trống.');
 
-  const imgCheck = validateHttpsImageUrl(input.imageUrl);
+  const serializedContent = serializeArticleContentPayload({
+    plainContent: input.content,
+    blocks: input.blocks,
+    videos: input.videos,
+  }).trim();
+  if (serializedContent.length < 3) {
+    throw new Error('Nội dung bài viết không được để trống (hãy thêm đoạn văn, ảnh hoặc video).');
+  }
+
+  const allVideos = getAllVideosFromArticle({
+    content: serializedContent,
+    blocks: input.blocks,
+    videos: input.videos,
+  });
+
+  const resolvedImageUrl = input.imageUrl?.trim()
+    ? input.imageUrl
+    : allVideos.length > 0
+    ? resolveSafePosterForVideos('', allVideos)
+    : '';
+
+  const imgCheck = validateHttpsImageUrl(resolvedImageUrl);
   if (!imgCheck.valid || !imgCheck.normalizedUrl) {
     throw new Error(imgCheck.error || 'URL ảnh đại diện ImageKit không hợp lệ (bắt buộc https://).');
   }
@@ -1458,13 +1498,14 @@ export async function saveEditorialNewsItem(
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
-  const record: FirestoreNewsItem = {
+  // Chỉ ghi đúng các trường nằm trong danh sách hasOnly của firestore.rules
+  const fsRecord: Record<string, unknown> = {
     id,
     title: title.slice(0, 240),
     category: input.category,
     categoryLabel: input.categoryLabel.trim().slice(0, 80) || 'Tin Tức',
-    summary: (input.summary.trim() || content.slice(0, 180)).slice(0, 1000),
-    content: content.slice(0, 30000),
+    summary: (input.summary.trim() || title).slice(0, 1000),
+    content: serializedContent.slice(0, 30000),
     date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     author: (input.author.trim() || (isUpdate ? existing!.author : actor.displayName || actor.email)).slice(0, 120),
     imageUrl: imgCheck.normalizedUrl,
@@ -1486,7 +1527,7 @@ export async function saveEditorialNewsItem(
       {
         update: {
           name: firestoreDocPath(conf.projectId, 'newsItems', id),
-          fields: toFsFields(record as unknown as Record<string, unknown>),
+          fields: toFsFields(fsRecord),
         },
       },
       buildEditorialLogCommitWrite(conf.projectId, {
@@ -1496,14 +1537,14 @@ export async function saveEditorialNewsItem(
         section: 'news',
         targetCollection: 'newsItems',
         targetId: id,
-        targetTitle: record.title,
+        targetTitle: String(fsRecord.title),
         summary: buildAuditSummary({
           verb: isUpdate ? 'Cập nhật tin tức' : 'Đăng mới tin tức',
           collectionName: 'newsItems',
           docId: id,
-          statusLabel: record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
-          originalAuthorUid: record.authorUid,
-          originalAuthorEmail: record.authorEmail,
+          statusLabel: fsRecord.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: String(fsRecord.authorUid),
+          originalAuthorEmail: String(fsRecord.authorEmail),
           actor,
         }),
         createdAtIso: nowIso,
@@ -1513,22 +1554,22 @@ export async function saveEditorialNewsItem(
   );
 
   const verifiedRaw = await verifyPersistedEditorialDoc('newsItems', id, actor.idToken, {
-    id: record.id,
-    title: record.title,
-    category: record.category,
-    categoryLabel: record.categoryLabel,
-    summary: record.summary,
-    content: record.content,
-    date: record.date,
-    author: record.author,
-    imageUrl: record.imageUrl,
-    isFeatured: record.isFeatured,
-    status: record.status,
-    authorUid: record.authorUid,
-    authorEmail: record.authorEmail,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    lastLogId: record.lastLogId,
+    id: fsRecord.id,
+    title: fsRecord.title,
+    category: fsRecord.category,
+    categoryLabel: fsRecord.categoryLabel,
+    summary: fsRecord.summary,
+    content: fsRecord.content,
+    date: fsRecord.date,
+    author: fsRecord.author,
+    imageUrl: fsRecord.imageUrl,
+    isFeatured: fsRecord.isFeatured,
+    status: fsRecord.status,
+    authorUid: fsRecord.authorUid,
+    authorEmail: fsRecord.authorEmail,
+    createdAt: fsRecord.createdAt,
+    updatedAt: fsRecord.updatedAt,
+    lastLogId: fsRecord.lastLogId,
     ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
   });
 
@@ -1573,6 +1614,8 @@ export async function saveEditorialActivityItem(
     date: string;
     description: string;
     content?: string;
+    blocks?: ArticleBlock[];
+    videos?: VideoAttachment[];
     imageUrl: string;
     images?: string[];
     videoUrl?: string;
@@ -1591,11 +1634,6 @@ export async function saveEditorialActivityItem(
   const description = input.description.trim();
   if (description.length < 3) throw new Error('Mô tả hoạt động không được để trống.');
 
-  const coverCheck = validateHttpsImageUrl(input.imageUrl);
-  if (!coverCheck.valid || !coverCheck.normalizedUrl) {
-    throw new Error(coverCheck.error || 'URL ảnh đại diện ImageKit không hợp lệ (bắt buộc https://).');
-  }
-
   const cleanImages: string[] = [];
   for (const url of input.images || []) {
     const trimmed = url.trim();
@@ -1607,13 +1645,48 @@ export async function saveEditorialActivityItem(
     cleanImages.push(chk.normalizedUrl);
   }
 
-  let cleanVideoUrl: string | undefined;
+  let primaryVideoFromUrl: VideoAttachment | undefined;
   if (input.videoUrl?.trim()) {
-    const yt = parseYouTubeUrl(input.videoUrl);
-    if (!yt.valid) {
-      throw new Error(yt.error || 'Liên kết video YouTube không hợp lệ.');
+    const built = buildVideoAttachmentFromUrl(input.videoUrl);
+    if (!built.valid || !built.video) {
+      throw new Error(built.error || 'Liên kết video không hợp lệ.');
     }
-    cleanVideoUrl = yt.watchUrl || yt.embedUrl;
+    primaryVideoFromUrl = built.video;
+  }
+
+  const combinedVideos: VideoAttachment[] = [...(input.videos || [])];
+  if (
+    primaryVideoFromUrl &&
+    !combinedVideos.some((v) => v.canonicalUrl === primaryVideoFromUrl!.canonicalUrl)
+  ) {
+    combinedVideos.unshift(primaryVideoFromUrl);
+  }
+
+  const serializedContent = serializeArticleContentPayload({
+    plainContent: input.content || '',
+    blocks: input.blocks,
+    videos: combinedVideos,
+  }).trim();
+
+  const allVideos = getAllVideosFromArticle({
+    content: serializedContent,
+    blocks: input.blocks,
+    videos: combinedVideos,
+  });
+
+  const cleanVideoUrl = allVideos[0]?.canonicalUrl;
+
+  const resolvedCoverUrl = input.imageUrl?.trim()
+    ? input.imageUrl
+    : allVideos.length > 0
+    ? resolveSafePosterForVideos('', allVideos)
+    : '';
+
+  const coverCheck = validateHttpsImageUrl(resolvedCoverUrl);
+  if (!coverCheck.valid || !coverCheck.normalizedUrl) {
+    throw new Error(
+      coverCheck.error || 'URL ảnh đại diện ImageKit không hợp lệ (bắt buộc https://).'
+    );
   }
 
   const isUpdate = Boolean(existing?.id);
@@ -1624,14 +1697,14 @@ export async function saveEditorialActivityItem(
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
-  const record: FirestoreActivityItem = {
+  const fsRecord: Record<string, unknown> = {
     id,
     title: title.slice(0, 240),
     category: input.category,
     categoryLabel: input.categoryLabel.trim().slice(0, 80),
     date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     description: description.slice(0, 2000),
-    ...(input.content?.trim() ? { content: input.content.trim().slice(0, 30000) } : {}),
+    ...(serializedContent ? { content: serializedContent.slice(0, 30000) } : {}),
     imageUrl: coverCheck.normalizedUrl,
     ...(cleanImages.length > 0 ? { images: cleanImages.slice(0, 30) } : {}),
     ...(cleanVideoUrl ? { videoUrl: cleanVideoUrl } : {}),
@@ -1655,24 +1728,24 @@ export async function saveEditorialActivityItem(
       {
         update: {
           name: firestoreDocPath(conf.projectId, 'activityItems', id),
-          fields: toFsFields(record as unknown as Record<string, unknown>),
+          fields: toFsFields(fsRecord),
         },
       },
       buildEditorialLogCommitWrite(conf.projectId, {
         logId,
         actor,
         action: isUpdate ? 'update' : 'create',
-        section: `activities:${record.category}`,
+        section: `activities:${String(fsRecord.category)}`,
         targetCollection: 'activityItems',
         targetId: id,
-        targetTitle: record.title,
+        targetTitle: String(fsRecord.title),
         summary: buildAuditSummary({
-          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${record.categoryLabel}]`,
+          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} hoạt động [${String(fsRecord.categoryLabel)}]`,
           collectionName: 'activityItems',
           docId: id,
-          statusLabel: record.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
-          originalAuthorUid: record.authorUid,
-          originalAuthorEmail: record.authorEmail,
+          statusLabel: fsRecord.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
+          originalAuthorUid: String(fsRecord.authorUid),
+          originalAuthorEmail: String(fsRecord.authorEmail),
           actor,
         }),
         createdAtIso: nowIso,
@@ -1682,23 +1755,23 @@ export async function saveEditorialActivityItem(
   );
 
   const verifiedRaw = await verifyPersistedEditorialDoc('activityItems', id, actor.idToken, {
-    id: record.id,
-    title: record.title,
-    category: record.category,
-    categoryLabel: record.categoryLabel,
-    date: record.date,
-    description: record.description,
-    content: record.content,
-    imageUrl: record.imageUrl,
-    images: record.images,
-    videoUrl: record.videoUrl,
-    highlight: record.highlight,
-    status: record.status,
-    authorUid: record.authorUid,
-    authorEmail: record.authorEmail,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    lastLogId: record.lastLogId,
+    id: fsRecord.id,
+    title: fsRecord.title,
+    category: fsRecord.category,
+    categoryLabel: fsRecord.categoryLabel,
+    date: fsRecord.date,
+    description: fsRecord.description,
+    content: fsRecord.content,
+    imageUrl: fsRecord.imageUrl,
+    images: fsRecord.images,
+    videoUrl: fsRecord.videoUrl,
+    highlight: fsRecord.highlight,
+    status: fsRecord.status,
+    authorUid: fsRecord.authorUid,
+    authorEmail: fsRecord.authorEmail,
+    createdAt: fsRecord.createdAt,
+    updatedAt: fsRecord.updatedAt,
+    lastLogId: fsRecord.lastLogId,
     ...(isUpdate ? { updatedByUid: actor.uid, updatedByEmail: actor.email } : {}),
   });
 
@@ -1738,6 +1811,9 @@ export async function saveEditorialGalleryItem(
   input: {
     id?: string;
     itemType: 'photo' | 'album';
+    mediaType?: 'image' | 'video';
+    videoUrl?: string;
+    video?: VideoAttachment;
     title: string;
     category: string;
     date: string;
@@ -1754,39 +1830,99 @@ export async function saveEditorialGalleryItem(
   if (!actor) throw new Error('Vui lòng đăng nhập tài khoản được cấp quyền trước khi lưu thư viện ảnh.');
 
   const title = input.title.trim();
-  if (title.length < 2) throw new Error('Tiêu đề ảnh/album phải có ít nhất 2 ký tự.');
+  if (title.length < 2) throw new Error('Tiêu đề ảnh/video/album phải có ít nhất 2 ký tự.');
 
-  const imgCheck = validateHttpsImageUrl(input.imageUrl);
-  if (!imgCheck.valid || !imgCheck.normalizedUrl) {
-    throw new Error(imgCheck.error || 'URL ảnh ImageKit không hợp lệ (bắt buộc https://).');
+  const isStandaloneVideo =
+    input.itemType === 'photo' &&
+    (input.mediaType === 'video' || Boolean(input.video || input.videoUrl?.trim()));
+
+  let validatedStandaloneVideo: VideoAttachment | undefined;
+  if (isStandaloneVideo) {
+    const rawVidUrl = input.videoUrl?.trim() || input.video?.url || input.video?.canonicalUrl || '';
+    const built = buildVideoAttachmentFromUrl(rawVidUrl, {
+      id: input.video?.id,
+      title,
+      caption: input.caption,
+      thumbnailUrl: input.imageUrl?.trim() || input.video?.thumbnailUrl,
+    });
+    if (!built.valid || !built.video) {
+      throw new Error(built.error || 'Liên kết video thư viện không hợp lệ.');
+    }
+    validatedStandaloneVideo = built.video;
   }
 
   let cleanPhotos: GalleryAlbumPhoto[] | undefined;
   if (input.itemType === 'album') {
     cleanPhotos = [];
     for (const p of input.photos || []) {
-      const chk = validateHttpsImageUrl(p.imageUrl);
-      if (!chk.valid || !chk.normalizedUrl) {
-        throw new Error(`Ảnh trong album không hợp lệ: ${chk.error}`);
+      const isVidEntry = p.mediaType === 'video' || Boolean(p.video || p.videoUrl?.trim());
+      if (isVidEntry) {
+        const rawUrl = p.videoUrl?.trim() || p.video?.url || p.video?.canonicalUrl || '';
+        const built = buildVideoAttachmentFromUrl(rawUrl, {
+          id: p.video?.id,
+          title: p.title?.trim(),
+          caption: p.caption?.trim(),
+          thumbnailUrl: p.imageUrl?.trim() || p.video?.thumbnailUrl,
+        });
+        if (!built.valid || !built.video) {
+          throw new Error(`Video trong album không hợp lệ: ${built.error}`);
+        }
+        const poster = resolveSafePosterForVideos(p.imageUrl, [built.video]);
+        cleanPhotos.push({
+          id: p.id || makeSafeDocId('av'),
+          mediaType: 'video',
+          imageUrl: poster,
+          videoUrl: built.video.canonicalUrl,
+          video: built.video,
+          title: p.title?.trim() || built.video.title,
+          caption: p.caption?.trim() || built.video.caption,
+          date: p.date?.trim(),
+        });
+      } else {
+        const chk = validateHttpsImageUrl(p.imageUrl);
+        if (!chk.valid || !chk.normalizedUrl) {
+          throw new Error(`Ảnh trong album không hợp lệ: ${chk.error}`);
+        }
+        cleanPhotos.push({
+          id: p.id || makeSafeDocId('ap'),
+          mediaType: 'image',
+          imageUrl: chk.normalizedUrl,
+          title: p.title?.trim(),
+          caption: p.caption?.trim(),
+          date: p.date?.trim(),
+        });
       }
-      cleanPhotos.push({
-        id: p.id || makeSafeDocId('ap'),
-        imageUrl: chk.normalizedUrl,
-        title: p.title?.trim(),
-        caption: p.caption?.trim(),
-        date: p.date?.trim(),
-      });
     }
   }
 
+  const candidateCoverUrl = input.imageUrl?.trim()
+    ? input.imageUrl
+    : validatedStandaloneVideo
+    ? resolveSafePosterForVideos('', [validatedStandaloneVideo])
+    : cleanPhotos && cleanPhotos.length > 0
+    ? cleanPhotos[0].imageUrl
+    : '';
+
+  const imgCheck = validateHttpsImageUrl(candidateCoverUrl);
+  if (!imgCheck.valid || !imgCheck.normalizedUrl) {
+    throw new Error(imgCheck.error || 'URL ảnh đại diện ImageKit không hợp lệ (bắt buộc https://).');
+  }
+
   const isUpdate = Boolean(existing?.id);
-  const id = isUpdate ? existing!.id : (input.id?.trim() || makeSafeDocId(input.itemType === 'album' ? 'alb' : 'gal'));
+  const id = isUpdate
+    ? existing!.id
+    : (input.id?.trim() ||
+        makeSafeDocId(
+          input.itemType === 'album' ? 'alb' : isStandaloneVideo ? 'vid' : 'gal'
+        ));
   const nowIso = new Date().toISOString().slice(0, 40);
 
   const conf = getFirebaseConfig();
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
+  // Lưu tương thích 100% với firestore.rules hiện hành (itemType luôn là 'photo' | 'album',
+  // thông tin video đơn và album ảnh+video lưu an toàn trong photosJson <= 150.000 ký tự).
   const fsPayload: Record<string, unknown> = {
     id,
     itemType: input.itemType,
@@ -1802,7 +1938,9 @@ export async function saveEditorialGalleryItem(
     updatedAt: nowIso,
     lastLogId: logId,
   };
-  if (cleanPhotos && cleanPhotos.length > 0) {
+  if (validatedStandaloneVideo) {
+    fsPayload.photosJson = serializeGalleryVideoMeta(validatedStandaloneVideo);
+  } else if (cleanPhotos && cleanPhotos.length > 0) {
     fsPayload.photosJson = JSON.stringify(cleanPhotos);
   }
   if (typeof input.order === 'number') {
@@ -1832,7 +1970,13 @@ export async function saveEditorialGalleryItem(
         targetId: id,
         targetTitle: title,
         summary: buildAuditSummary({
-          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${input.itemType === 'album' ? 'album ảnh' : 'ảnh thư viện'}`,
+          verb: `${isUpdate ? 'Cập nhật' : 'Đăng mới'} ${
+            input.itemType === 'album'
+              ? 'album ảnh/video'
+              : validatedStandaloneVideo
+              ? 'video thư viện'
+              : 'ảnh thư viện'
+          }`,
           collectionName: 'galleryItems',
           docId: id,
           statusLabel: input.status === 'published' ? 'Xuất bản trực tiếp' : 'Bản nháp',
