@@ -179,6 +179,11 @@ export const ShareArticleModal: React.FC<ShareArticleModalProps> = ({
               <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
                 {article.description}
               </p>
+              {article.hasStaticOgPage === false && (
+                <p className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+                  Liên kết mở thẳng đúng bài viết ngay. Ảnh xem trước riêng trên Zalo/Facebook sẽ tự cập nhật sau lần đồng bộ GitHub Pages kế tiếp.
+                </p>
+              )}
             </div>
           </div>
 

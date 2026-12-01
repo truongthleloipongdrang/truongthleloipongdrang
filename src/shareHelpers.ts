@@ -8,6 +8,10 @@ import type {
 } from './types';
 import { getCanonicalActivityCategoryLabel } from './activityCategoryConstants';
 import { extractPlainTextFromArticle, sanitizeDisplayText } from './videoHelpers';
+import {
+  resolveArticleSocialImage,
+  type ResolvedSocialImageSource,
+} from './shareImageHelpers';
 
 export const SCHOOL_SHARE_SITE_NAME = 'Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk';
 export const SCHOOL_CANONICAL_BASE_URL =
@@ -41,9 +45,102 @@ export interface ShareableArticlePayload {
   title: string;
   description: string;
   imageUrl?: string;
+  imageSource?: ResolvedSocialImageSource;
+  hasStaticOgPage?: boolean;
   categoryLabel?: string;
   date?: string;
   url: string;
+}
+
+export interface ShareManifestEntryLite {
+  v: string;
+  path?: string;
+  imageSource?: ResolvedSocialImageSource;
+}
+
+let loadedShareManifestEntries: Record<string, ShareManifestEntryLite> | null = null;
+let shareManifestFetchPromise: Promise<Record<string, ShareManifestEntryLite>> | null = null;
+
+/**
+ * Tải nhẹ tệp `share-manifest.json` sinh lúc build GitHub Pages (hoặc phục vụ động trên AI Studio Preview).
+ * Không bao giờ ném lỗi nếu tệp chưa tồn tại — tự động dự phòng mượt sang URL `?loai=...&id=...`.
+ */
+export async function loadShareManifest(
+  explicitManifestUrl?: string
+): Promise<Record<string, ShareManifestEntryLite>> {
+  if (loadedShareManifestEntries) return loadedShareManifestEntries;
+  if (shareManifestFetchPromise) return shareManifestFetchPromise;
+  if (typeof fetch !== 'function') {
+    loadedShareManifestEntries = {};
+    return loadedShareManifestEntries;
+  }
+
+  shareManifestFetchPromise = (async () => {
+    try {
+      const targetUrl =
+        explicitManifestUrl ||
+        (typeof window !== 'undefined' && window.location
+          ? `${normalizeBaseUrlWithTrailingSlash(
+              `${window.location.origin}${window.location.pathname}`
+            )}share-manifest.json`
+          : './share-manifest.json');
+
+      const res = await fetch(targetUrl, { cache: 'no-cache' });
+      if (!res.ok) {
+        loadedShareManifestEntries = {};
+        return loadedShareManifestEntries;
+      }
+      const data = await res.json();
+      if (data && typeof data === 'object' && data.entries && typeof data.entries === 'object') {
+        loadedShareManifestEntries = data.entries as Record<string, ShareManifestEntryLite>;
+      } else {
+        loadedShareManifestEntries = {};
+      }
+      return loadedShareManifestEntries;
+    } catch {
+      loadedShareManifestEntries = {};
+      return loadedShareManifestEntries;
+    } finally {
+      shareManifestFetchPromise = null;
+    }
+  })();
+
+  return shareManifestFetchPromise;
+}
+
+export function setShareManifestEntriesForTesting(
+  entries: Record<string, ShareManifestEntryLite> | null
+): void {
+  loadedShareManifestEntries = entries;
+  shareManifestFetchPromise = null;
+}
+
+export function getShareManifestEntry(
+  type: PublicShareContentType,
+  rawId: string
+): ShareManifestEntryLite | null {
+  if (!loadedShareManifestEntries) return null;
+  const safeId = sanitizeShareItemId(rawId);
+  const slug = TYPE_TO_SLUG[type];
+  if (!safeId || !slug) return null;
+  return loadedShareManifestEntries[`${slug}/${safeId}`] || null;
+}
+
+export function hasStaticSharePage(
+  type: PublicShareContentType,
+  rawId: string
+): boolean {
+  return Boolean(getShareManifestEntry(type, rawId));
+}
+
+function normalizeBaseUrlWithTrailingSlash(rawUrl: string): string {
+  const clean = rawUrl.split('?')[0].split('#')[0].replace(/\/index\.html$/i, '');
+  // Nếu đang ở trong trang /share/<slug>/<id>/, lùi về thư mục gốc của website
+  const withoutShare = clean.replace(
+    /\/share\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\/[^/]+\/?$/i,
+    ''
+  );
+  return withoutShare.endsWith('/') ? withoutShare : `${withoutShare}/`;
 }
 
 const TYPE_TO_SLUG: Record<PublicShareContentType, PublicShareUrlSlug> = {
@@ -113,8 +210,11 @@ export function resolveCurrentBaseUrl(explicitBaseUrl?: string): string {
 }
 
 /**
- * Tạo đường dẫn riêng duy nhất, ổn định cho từng bài đăng công khai trên GitHub Pages.
- * Sử dụng tham số query (?loai=...&id=...) để không bị Facebook/Zalo cắt mất phần #hash và không bị 404.
+ * Tạo đường dẫn riêng duy nhất, ổn định cho từng bài đăng công khai trên GitHub Pages:
+ * - Khi bài đã có trang HTML tĩnh riêng (`share/<slug>/<id>/index.html` trong `share-manifest.json`):
+ *   trả về `.../share/<slug>/<id>/?v=<ogVersion>` để Zalo/Facebook đọc ĐÚNG ảnh, tiêu đề, mô tả riêng của bài (không cần JS)
+ *   và tự xóa cache cũ khi bài thay đổi ảnh đại diện.
+ * - Khi bài vừa mới đăng trước lần build kế tiếp: dự phòng an toàn về `...?loai=<slug>&id=<id>` (luôn HTTP 200, không bao giờ 404).
  */
 export function buildArticleShareUrl(
   type: PublicShareContentType,
@@ -125,23 +225,38 @@ export function buildArticleShareUrl(
   const slug = TYPE_TO_SLUG[type];
   const base = resolveCurrentBaseUrl(explicitBaseUrl);
   if (!safeId || !slug) return base;
-  const cleanBase = base.split('?')[0].split('#')[0];
-  return `${cleanBase}?loai=${encodeURIComponent(slug)}&id=${encodeURIComponent(safeId)}`;
+  const normalizedBase = normalizeBaseUrlWithTrailingSlash(base);
+
+  const manifestEntry = getShareManifestEntry(type, safeId);
+  if (manifestEntry) {
+    const versionSuffix = manifestEntry.v
+      ? `?v=${encodeURIComponent(manifestEntry.v)}`
+      : '';
+    return `${normalizedBase}share/${slug}/${encodeURIComponent(safeId)}/${versionSuffix}`;
+  }
+
+  return `${normalizedBase}?loai=${encodeURIComponent(slug)}&id=${encodeURIComponent(safeId)}`;
 }
 
 /**
- * Đọc đường dẫn riêng của một bài viết công khai từ URL hiện tại (hỗ trợ cả `?loai=...&id=...` lẫn `#<chuyen-muc>?id=...`).
+ * Đọc đường dẫn riêng của một bài viết công khai từ URL hiện tại
+ * (hỗ trợ cả `?loai=...&id=...`, đường dẫn tĩnh `/share/<slug>/<id>/`, lẫn `#<chuyen-muc>?id=...`).
  * Từ chối tuyệt đối mọi loại nội dung không nằm trong danh sách 5 nhóm công khai (bảo vệ học sinh/phụ huynh/quản trị).
  */
 export function parseDeepLinkFromLocation(locationLike?: {
+  pathname?: string;
   search?: string;
   hash?: string;
 }): ParsedDeepLinkTarget | null {
   const loc =
     locationLike ||
     (typeof window !== 'undefined'
-      ? { search: window.location.search, hash: window.location.hash }
-      : { search: '', hash: '' });
+      ? {
+          pathname: window.location.pathname,
+          search: window.location.search,
+          hash: window.location.hash,
+        }
+      : { pathname: '', search: '', hash: '' });
 
   // 1. Ưu tiên đọc từ query string chuẩn (?loai=...&id=...) — bền vững với Facebook/Zalo/fbclid
   if (loc.search) {
@@ -166,7 +281,32 @@ export function parseDeepLinkFromLocation(locationLike?: {
     }
   }
 
-  // 2. Tương thích ngược với định dạng hash (#tin-tuc?id=..., #hoat-dong?id=..., #thu-vien-anh?id=..., #thu-vien-anh?album=...)
+  // 2. Hỗ trợ đường dẫn trang chia sẻ tĩnh (/share/<slug>/<id>/) nếu SPA nhận trực tiếp
+  if (loc.pathname) {
+    const match = loc.pathname.match(
+      /\/share\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\/([^/?#]+)\/?$/i
+    );
+    if (match && match[1] && match[2]) {
+      const mappedType = SLUG_TO_TYPE[match[1].toLowerCase()];
+      let decodedId = match[2];
+      try {
+        decodedId = decodeURIComponent(match[2]);
+      } catch {
+        // giữ nguyên nếu decode lỗi
+      }
+      const safeId = sanitizeShareItemId(decodedId);
+      if (mappedType && safeId) {
+        return {
+          type: mappedType,
+          slug: TYPE_TO_SLUG[mappedType],
+          id: safeId,
+          section: TYPE_TO_SECTION[mappedType],
+        };
+      }
+    }
+  }
+
+  // 3. Tương thích ngược với định dạng hash (#tin-tuc?id=..., #hoat-dong?id=..., #thu-vien-anh?id=..., #thu-vien-anh?album=...)
   if (loc.hash) {
     const cleanHash = loc.hash.replace(/^#/, '');
     const [hashPathRaw, hashQuery = ''] = cleanHash.split('?');
@@ -226,6 +366,13 @@ export function buildNewsSharePayload(
     videos: news.videos,
   });
   const description = buildCleanExcerpt(news.summary, plainBody);
+  const resolvedImg = resolveArticleSocialImage({
+    coverImageUrl: news.imageUrl,
+    content: news.content,
+    description: news.summary,
+    blocks: news.blocks,
+    videos: news.videos,
+  });
 
   return {
     type: 'news',
@@ -233,7 +380,9 @@ export function buildNewsSharePayload(
     id: safeId,
     title: cleanTitle,
     description,
-    imageUrl: news.imageUrl || undefined,
+    imageUrl: resolvedImg.url,
+    imageSource: resolvedImg.source,
+    hasStaticOgPage: hasStaticSharePage('news', safeId),
     categoryLabel: news.categoryLabel || 'Tin Tức & Thông Báo',
     date: news.date || undefined,
     url: buildArticleShareUrl('news', safeId, explicitBaseUrl),
@@ -255,6 +404,15 @@ export function buildActivitySharePayload(
     videos: activity.videos,
   });
   const description = buildCleanExcerpt(activity.description, plainBody);
+  const resolvedImg = resolveArticleSocialImage({
+    coverImageUrl: activity.imageUrl,
+    content: activity.content,
+    description: activity.description,
+    blocks: activity.blocks,
+    images: activity.images,
+    videos: activity.videos,
+    legacyVideoUrl: activity.videoUrl,
+  });
 
   return {
     type: 'activity',
@@ -262,7 +420,9 @@ export function buildActivitySharePayload(
     id: safeId,
     title: cleanTitle,
     description,
-    imageUrl: activity.imageUrl || undefined,
+    imageUrl: resolvedImg.url,
+    imageSource: resolvedImg.source,
+    hasStaticOgPage: hasStaticSharePage('activity', safeId),
     categoryLabel: getCanonicalActivityCategoryLabel(activity.category),
     date: activity.date || undefined,
     url: buildArticleShareUrl('activity', safeId, explicitBaseUrl),
@@ -282,6 +442,11 @@ export function buildGalleryPhotoSharePayload(
     item.caption,
     item.video?.caption || 'Hình ảnh & video hoạt động tại Trường Tiểu học Lê Lợi.'
   );
+  const resolvedImg = resolveArticleSocialImage({
+    coverImageUrl: item.imageUrl,
+    singleVideo: item.video,
+    legacyVideoUrl: item.videoUrl,
+  });
 
   return {
     type: 'gallery-photo',
@@ -289,7 +454,9 @@ export function buildGalleryPhotoSharePayload(
     id: safeId,
     title: cleanTitle,
     description,
-    imageUrl: item.imageUrl || item.video?.thumbnailUrl || undefined,
+    imageUrl: resolvedImg.url,
+    imageSource: resolvedImg.source,
+    hasStaticOgPage: hasStaticSharePage('gallery-photo', safeId),
     categoryLabel: item.mediaType === 'video' ? 'Thư Viện Video' : 'Thư Viện Ảnh',
     date: item.date || undefined,
     url: buildArticleShareUrl('gallery-photo', safeId, explicitBaseUrl),
@@ -310,6 +477,10 @@ export function buildGalleryAlbumSharePayload(
     album.description,
     `Album gồm ${photoCount} hình ảnh và video hoạt động của Trường Tiểu học Lê Lợi.`
   );
+  const resolvedImg = resolveArticleSocialImage({
+    coverImageUrl: album.coverImageUrl,
+    photos: album.photos,
+  });
 
   return {
     type: 'gallery-album',
@@ -317,7 +488,9 @@ export function buildGalleryAlbumSharePayload(
     id: safeId,
     title: cleanTitle,
     description,
-    imageUrl: album.coverImageUrl || album.photos?.[0]?.imageUrl || undefined,
+    imageUrl: resolvedImg.url,
+    imageSource: resolvedImg.source,
+    hasStaticOgPage: hasStaticSharePage('gallery-album', safeId),
     categoryLabel: 'Album Thư Viện Ảnh',
     date: album.date || undefined,
     url: buildArticleShareUrl('gallery-album', safeId, explicitBaseUrl),
@@ -337,6 +510,9 @@ export function buildDocumentSharePayload(
     doc.description,
     `Tài liệu chuyên môn (${doc.fileType || 'Học liệu'}) được chia sẻ từ Trường Tiểu học Lê Lợi.`
   );
+  const resolvedImg = resolveArticleSocialImage({
+    coverImageUrl: undefined,
+  });
 
   return {
     type: 'document',
@@ -344,6 +520,9 @@ export function buildDocumentSharePayload(
     id: safeId,
     title: cleanTitle,
     description,
+    imageUrl: resolvedImg.url,
+    imageSource: resolvedImg.source,
+    hasStaticOgPage: hasStaticSharePage('document', safeId),
     categoryLabel: doc.categoryLabel || 'Kho Tài Liệu Công Khai',
     date: doc.uploadDate || undefined,
     url: buildArticleShareUrl('document', safeId, explicitBaseUrl),
