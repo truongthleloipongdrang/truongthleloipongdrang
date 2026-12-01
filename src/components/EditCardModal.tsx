@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { EditableCardPayload } from '../types';
 import { generateTeacherBioWithAI } from '../geminiConfig';
+import {
+  CANONICAL_ACTIVITY_CATEGORIES,
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 
 interface EditCardModalProps {
   cardData: EditableCardPayload | null;
@@ -76,7 +81,16 @@ export const EditCardModal: React.FC<EditCardModalProps> = ({
 
   useEffect(() => {
     if (cardData && isOpen) {
-      setForm({ ...cardData });
+      if (cardData.sectionKey === 'activities') {
+        const normalizedCategory = normalizeActivityCategorySlug(cardData.category);
+        setForm({
+          ...cardData,
+          category: normalizedCategory,
+          subtitle: getCanonicalActivityCategoryLabel(normalizedCategory),
+        });
+      } else {
+        setForm({ ...cardData });
+      }
       setAiSuccessMessage('');
     }
   }, [cardData, isOpen]);
@@ -242,18 +256,48 @@ export const EditCardModal: React.FC<EditCardModalProps> = ({
           </div>
 
           {/* Subtitle / Category Field */}
-          {form.subtitle !== undefined && (
+          {form.sectionKey === 'activities' ? (
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
-                Chức danh / Chuyên mục / Phụ đề
+                Danh mục Hoạt động (Đồng bộ bộ lọc &amp; nhãn thẻ)
               </label>
-              <input
-                type="text"
-                value={form.subtitle}
-                onChange={(e) => setForm({ ...form, subtitle: e.target.value })}
-                className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white rounded-lg px-3.5 py-2 text-sm text-slate-800 transition-colors"
-              />
+              <select
+                value={normalizeActivityCategorySlug(form.category)}
+                onChange={(e) => {
+                  const nextCategory = normalizeActivityCategorySlug(e.target.value);
+                  setForm({
+                    ...form,
+                    category: nextCategory,
+                    subtitle: getCanonicalActivityCategoryLabel(nextCategory),
+                  });
+                }}
+                className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white rounded-lg px-3.5 py-2 text-sm font-semibold text-slate-800 transition-colors"
+              >
+                {CANONICAL_ACTIVITY_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-emerald-700 mt-1">
+                Nhãn hiển thị trên thẻ sẽ tự động đồng bộ chuẩn theo danh mục đã chọn:{' '}
+                <strong>{getCanonicalActivityCategoryLabel(form.category)}</strong>.
+              </p>
             </div>
+          ) : (
+            form.subtitle !== undefined && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
+                  Chức danh / Chuyên mục / Phụ đề
+                </label>
+                <input
+                  type="text"
+                  value={form.subtitle}
+                  onChange={(e) => setForm({ ...form, subtitle: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white rounded-lg px-3.5 py-2 text-sm text-slate-800 transition-colors"
+                />
+              </div>
+            )
           )}
 
           {/* Extra Fields (e.g. Campus, Grade, Date, Stats) */}

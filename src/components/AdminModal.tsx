@@ -31,6 +31,7 @@ import {
   AdminEditorialContentManager,
   EditorialSectionFilter,
 } from './AdminEditorialContentManager';
+import { AdminActivityCategoryAuditPanel } from './AdminActivityCategoryAuditPanel';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
@@ -2448,6 +2449,31 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       </div>
                     </div>
                   )}
+                  <AdminActivityCategoryAuditPanel
+                    isAdmin={isAdmin}
+                    isPreviewMode={isPreviewSession}
+                    currentRoleRecord={currentRoleRecord}
+                    publicActivities={draft.activities}
+                    granularActivities={granularBundle?.activityItems || []}
+                    onApplyConfirmedPublicUpdates={(updates) => {
+                      const updateMap = new Map(updates.map((u) => [u.id, u]));
+                      setDraft((prev) => ({
+                        ...prev,
+                        activities: prev.activities.map((act) => {
+                          const patch = updateMap.get(act.id);
+                          if (!patch) return act;
+                          const { rawCategoryLabel: _cleared, ...rest } = act;
+                          return {
+                            ...rest,
+                            category: patch.category,
+                            categoryLabel: patch.categoryLabel,
+                          };
+                        }),
+                        contentManaged: true,
+                      }));
+                    }}
+                    onGranularContentMutated={onGranularContentMutated}
+                  />
                   <AdminActivitiesManager
                     isAdmin={isAdmin}
                     activities={draft.activities}

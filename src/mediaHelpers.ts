@@ -1,26 +1,14 @@
 import type { SiteContent } from './types';
+import {
+  CANONICAL_ACTIVITY_CATEGORIES,
+  getCanonicalActivityCategoryLabel,
+  type CanonicalActivityCategoryDef,
+} from './activityCategoryHelpers';
 
-export interface ActivityCategoryDef {
-  id:
-    | 'day-hoc'
-    | 'ngoai-khoa'
-    | 'doi-tntp'
-    | 'van-nghe'
-    | 'the-thao'
-    | 'trai-nghiem'
-    | 'chuyen-doi-so';
-  label: string;
-}
+export type ActivityCategoryDef = CanonicalActivityCategoryDef;
 
-export const ACTIVITY_CATEGORIES: readonly ActivityCategoryDef[] = [
-  { id: 'day-hoc', label: 'Dạy học & STEM' },
-  { id: 'ngoai-khoa', label: 'Ngoại khóa' },
-  { id: 'doi-tntp', label: 'Phong trào Đội' },
-  { id: 'van-nghe', label: 'Văn nghệ' },
-  { id: 'the-thao', label: 'Thể thao' },
-  { id: 'trai-nghiem', label: 'Trải nghiệm' },
-  { id: 'chuyen-doi-so', label: 'Chuyển đổi số' },
-] as const;
+export const ACTIVITY_CATEGORIES: readonly ActivityCategoryDef[] =
+  CANONICAL_ACTIVITY_CATEGORIES;
 
 export const GALLERY_CATEGORIES = [
   { id: 'hoat-dong', label: 'Hoạt động học đường' },
@@ -29,8 +17,7 @@ export const GALLERY_CATEGORIES = [
 ] as const;
 
 export function getActivityCategoryLabel(categoryId: string): string {
-  const found = ACTIVITY_CATEGORIES.find((c) => c.id === categoryId);
-  return found ? found.label : categoryId || 'Hoạt động';
+  return getCanonicalActivityCategoryLabel(categoryId);
 }
 
 export function getGalleryCategoryLabel(categoryId: string): string {

@@ -190,6 +190,8 @@ export interface ActivityItem {
     | 'chuyen-doi-so'
     | string;
   categoryLabel: string;
+  /** Nhãn categoryLabel gốc lưu trong Firestore/JSON nếu khác nhãn chuẩn (chỉ dùng để rà soát lệch nhãn, không ghi đè hiển thị công khai). */
+  rawCategoryLabel?: string;
   date: string;
   description: string;
   content?: string;

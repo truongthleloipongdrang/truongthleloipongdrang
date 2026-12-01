@@ -19,6 +19,10 @@ import {
 } from 'lucide-react';
 import { SiteContent, EditableCardPayload, NavSection, NewsItem, ActivityItem } from '../types';
 import { parseYouTubeUrl } from '../mediaHelpers';
+import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from '../activityCategoryHelpers';
 
 interface HomeSectionProps {
   content: SiteContent;
@@ -505,14 +509,15 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
+                      const normalizedCat = normalizeActivityCategorySlug(act.category);
                       onEditCard({
                         sectionKey: 'activities',
                         itemId: act.id,
                         title: act.title,
-                        subtitle: act.categoryLabel,
+                        subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
                         content: act.description,
                         imageUrl: act.imageUrl,
-                        category: act.category,
+                        category: normalizedCat,
                         highlight: act.highlight,
                         extraField1Label: 'Lịch hoạt động',
                         extraField1Value: act.date,
@@ -548,7 +553,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                 </div>
                 <div className="p-4 space-y-2">
                   <span className="text-[10px] uppercase font-bold text-emerald-300 tracking-wider">
-                    {act.categoryLabel}
+                    {getCanonicalActivityCategoryLabel(act.category)}
                   </span>
                   <h4 className="font-bold text-sm text-white line-clamp-2 mt-1 group-hover:text-amber-300 transition-colors">
                     {act.title}
@@ -720,7 +725,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
               </button>
               <div className="absolute bottom-4 left-4 flex flex-wrap items-center gap-2">
                 <span className="bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-md">
-                  {selectedActivity.categoryLabel}
+                  {getCanonicalActivityCategoryLabel(selectedActivity.category)}
                 </span>
                 {selectedActivity.highlight && (
                   <span className="bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-xs font-black px-3 py-1.5 rounded-xl shadow-md flex items-center gap-1">
@@ -819,14 +824,15 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     onClick={() => {
                       const act = selectedActivity;
                       setSelectedActivity(null);
+                      const normalizedCat = normalizeActivityCategorySlug(act.category);
                       onEditCard({
                         sectionKey: 'activities',
                         itemId: act.id,
                         title: act.title,
-                        subtitle: act.categoryLabel,
+                        subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
                         content: act.description,
                         imageUrl: act.imageUrl,
-                        category: act.category,
+                        category: normalizedCat,
                         highlight: act.highlight,
                         extraField1Label: 'Lịch hoạt động',
                         extraField1Value: act.date,

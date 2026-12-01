@@ -59,6 +59,10 @@ import { ContactSection } from './components/ContactSection';
 import { SearchResultsSection } from './components/SearchResultsSection';
 import { Footer } from './components/Footer';
 import { cleanSearchQuery, SiteSearchResultItem } from './searchUtils';
+import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from './activityCategoryHelpers';
 
 // Modals
 import { EditCardModal } from './components/EditCardModal';
@@ -110,10 +114,24 @@ function mergeGranularBundleOntoContent(
   const mergedNews =
     bundle.newsItems.length > 0 ? mergeById(bundle.newsItems, base.news) : base.news;
 
-  const mergedActivities =
+  const rawMergedActivities =
     bundle.activityItems.length > 0
       ? mergeById(bundle.activityItems, base.activities)
       : base.activities;
+
+  const mergedActivities = rawMergedActivities.map((act) => {
+    const normalizedCategory = normalizeActivityCategorySlug(act.category);
+    const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
+    const storedRaw = String(act.rawCategoryLabel || act.categoryLabel || '').trim();
+    return {
+      ...act,
+      category: normalizedCategory,
+      categoryLabel: canonicalLabel,
+      ...(storedRaw && storedRaw !== canonicalLabel
+        ? { rawCategoryLabel: storedRaw }
+        : {}),
+    };
+  });
 
   const incomingPhotos = bundle.galleryItems
     .filter((g) => g.itemType === 'photo')
@@ -1101,15 +1119,21 @@ export default function App() {
             (a) => a.id === updatedCard.itemId
           );
           if (existingGranularActivity && !isPreviewMode) {
+            const nextCategory = normalizeActivityCategorySlug(
+              updatedCard.category || existingGranularActivity.category
+            );
+            const nextCategoryLabel = getCanonicalActivityCategoryLabel(nextCategory);
             setAdminNotice('⏳ Đang cập nhật trực tiếp hoạt động giáo viên trên Cloud Firestore...');
             void saveEditorialActivityItem(
               {
                 title: updatedCard.title || existingGranularActivity.title,
-                category: existingGranularActivity.category,
-                categoryLabel: updatedCard.subtitle || existingGranularActivity.categoryLabel,
+                category: nextCategory,
+                categoryLabel: nextCategoryLabel,
                 date: updatedCard.extraField1Value || existingGranularActivity.date,
                 description: updatedCard.content || existingGranularActivity.description,
                 content: existingGranularActivity.content,
+                blocks: existingGranularActivity.blocks,
+                videos: existingGranularActivity.videos,
                 imageUrl: updatedCard.imageUrl || existingGranularActivity.imageUrl,
                 images: existingGranularActivity.images,
                 videoUrl: existingGranularActivity.videoUrl,
@@ -1117,6 +1141,7 @@ export default function App() {
                   updatedCard.highlight !== undefined
                     ? updatedCard.highlight
                     : existingGranularActivity.highlight,
+                order: existingGranularActivity.order,
                 status: existingGranularActivity.status,
               },
               existingGranularActivity,
@@ -1125,7 +1150,7 @@ export default function App() {
               .then(async () => {
                 await refreshPublishedGranularContent({ throwOnError: true });
                 setAdminNotice(
-                  `✅ Đã lưu và xác minh trực tiếp hoạt động "${updatedCard.title}" trên Firestore (giữ nguyên ID & tác giả gốc).`
+                  `✅ Đã lưu và xác minh trực tiếp hoạt động "${updatedCard.title}" (${nextCategoryLabel}) trên Firestore (giữ nguyên ID & tác giả gốc).`
                 );
               })
               .catch((e) =>
@@ -1135,22 +1160,27 @@ export default function App() {
             return;
           }
 
-          nextContent.activities = nextContent.activities.map((a) =>
-            a.id === updatedCard.itemId
-              ? {
-                  ...a,
-                  title: updatedCard.title,
-                  categoryLabel: updatedCard.subtitle || a.categoryLabel,
-                  description: updatedCard.content,
-                  imageUrl: updatedCard.imageUrl || a.imageUrl,
-                  date: updatedCard.extraField1Value || a.date,
-                  highlight:
-                    updatedCard.highlight !== undefined
-                      ? updatedCard.highlight
-                      : a.highlight,
-                }
-              : a
-          );
+          nextContent.activities = nextContent.activities.map((a) => {
+            if (a.id !== updatedCard.itemId) return a;
+            const nextCategory = normalizeActivityCategorySlug(
+              updatedCard.category || a.category
+            );
+            const nextCategoryLabel = getCanonicalActivityCategoryLabel(nextCategory);
+            const { rawCategoryLabel: _clearedRaw, ...rest } = a;
+            return {
+              ...rest,
+              title: updatedCard.title,
+              category: nextCategory,
+              categoryLabel: nextCategoryLabel,
+              description: updatedCard.content,
+              imageUrl: updatedCard.imageUrl || a.imageUrl,
+              date: updatedCard.extraField1Value || a.date,
+              highlight:
+                updatedCard.highlight !== undefined
+                  ? updatedCard.highlight
+                  : a.highlight,
+            };
+          });
         }
         break;
 

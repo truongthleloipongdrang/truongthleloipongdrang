@@ -4,6 +4,10 @@ import { getFirebaseConfig, getOnlineSession, getValidIdToken, isFirebaseConfigu
 import { isTrustedPreviewEnvironment } from './authEnvironment';
 import { validateHttpsImageUrl } from './mediaHelpers';
 import {
+  getCanonicalActivityCategoryLabel,
+  normalizeActivityCategorySlug,
+} from './activityCategoryHelpers';
+import {
   buildVideoAttachmentFromUrl,
   getAllVideosFromArticle,
   parseArticleContentPayload,
@@ -1170,11 +1174,17 @@ function parseActivityDoc(d: Record<string, any>): FirestoreActivityItem {
     content: rawContent,
     legacyVideoUrl,
   });
+  const normalizedCategory = normalizeActivityCategorySlug(d.category);
+  const canonicalLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
+  const storedRawLabel = d.categoryLabel ? String(d.categoryLabel).trim() : '';
   return {
     id: String(d.id || d._docId || ''),
     title: String(d.title || ''),
-    category: (d.category || 'day-hoc') as ActivityCategorySlug,
-    categoryLabel: String(d.categoryLabel || 'Dạy học & STEM'),
+    category: normalizedCategory as ActivityCategorySlug,
+    categoryLabel: canonicalLabel,
+    ...(storedRawLabel && storedRawLabel !== canonicalLabel
+      ? { rawCategoryLabel: storedRawLabel }
+      : {}),
     date: String(d.date || ''),
     description: String(d.description || ''),
     content: rawContent,
@@ -1697,11 +1707,14 @@ export async function saveEditorialActivityItem(
   if (!conf.projectId) throw new Error('Chưa cấu hình Firebase Project ID.');
   const logId = makeSafeDocId('log');
 
+  const normalizedCategory = normalizeActivityCategorySlug(input.category);
+  const canonicalCategoryLabel = getCanonicalActivityCategoryLabel(normalizedCategory);
+
   const fsRecord: Record<string, unknown> = {
     id,
     title: title.slice(0, 240),
-    category: input.category,
-    categoryLabel: input.categoryLabel.trim().slice(0, 80),
+    category: normalizedCategory,
+    categoryLabel: canonicalCategoryLabel,
     date: (input.date.trim() || (isUpdate ? existing!.date : new Date().toLocaleDateString('vi-VN'))).slice(0, 40),
     description: description.slice(0, 2000),
     ...(serializedContent ? { content: serializedContent.slice(0, 30000) } : {}),
