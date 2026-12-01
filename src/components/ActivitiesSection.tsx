@@ -18,6 +18,7 @@ import {
   Video,
   Settings2,
   Search,
+  Share2,
 } from 'lucide-react';
 import { ActivityItem, EditableCardPayload } from '../types';
 import {
@@ -32,6 +33,7 @@ import {
   getAllVideosFromArticle,
   sanitizeDisplayText,
 } from '../videoHelpers';
+import { buildActivitySharePayload, ShareableArticlePayload } from '../shareHelpers';
 import { RichArticleRenderer } from './RichArticleRenderer';
 
 interface ActivitiesSectionProps {
@@ -42,6 +44,8 @@ interface ActivitiesSectionProps {
   onOpenActivitiesManager?: () => void;
   initialSelectedActivityId?: string | null;
   onClearInitialActivity?: () => void;
+  onShareArticle?: (payload: ShareableArticlePayload) => void;
+  onActiveArticleChange?: (payload: ShareableArticlePayload | null) => void;
 }
 
 export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
@@ -52,6 +56,8 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   onOpenActivitiesManager,
   initialSelectedActivityId = null,
   onClearInitialActivity,
+  onShareArticle,
+  onActiveArticleChange,
 }) => {
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -92,6 +98,15 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   const openActivityDetail = (act: ActivityItem) => {
     setSelectedActivity(act);
     setActiveModalImage(act.imageUrl);
+    const sharePayload = buildActivitySharePayload(act);
+    if (sharePayload) {
+      onActiveArticleChange?.(sharePayload);
+    }
+  };
+
+  const closeActivityDetail = () => {
+    setSelectedActivity(null);
+    onActiveArticleChange?.(null);
   };
 
   const categories = [
@@ -392,15 +407,33 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                 </div>
 
                 <div className="p-6 pt-0">
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold">
-                    <span className="text-slate-500 flex items-center gap-1">
-                      <School className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Trường TH Lê Lợi</span>
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs font-semibold">
+                    <span className="text-slate-500 flex items-center gap-1 min-w-0 truncate">
+                      <School className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">Trường TH Lê Lợi</span>
                     </span>
-                    <span className="inline-flex items-center space-x-1 text-emerald-700 font-bold group-hover:text-emerald-900 transition-colors">
-                      <span>Xem chi tiết</span>
-                      <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onShareArticle && buildActivitySharePayload(act) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const payload = buildActivitySharePayload(act);
+                            if (payload) onShareArticle(payload);
+                          }}
+                          title="Chia sẻ hoạt động này"
+                          aria-label={`Chia sẻ ${act.title}`}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          <span>Chia sẻ</span>
+                        </button>
+                      )}
+                      <span className="inline-flex items-center space-x-1 text-emerald-700 font-bold group-hover:text-emerald-900 transition-colors">
+                        <span>Xem chi tiết</span>
+                        <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -413,7 +446,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       {selectedActivity && (
         <div
           className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200"
-          onClick={() => setSelectedActivity(null)}
+          onClick={closeActivityDetail}
         >
           <div
             className="bg-white rounded-3xl shadow-2xl border border-slate-100 max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
@@ -427,7 +460,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                 className="w-full h-full object-cover"
               />
               <button
-                onClick={() => setSelectedActivity(null)}
+                onClick={closeActivityDetail}
                 className="absolute top-4 right-4 bg-slate-900/70 hover:bg-slate-900 text-white p-2 rounded-full transition-colors cursor-pointer shadow-lg z-10"
                 title="Đóng cửa sổ"
               >
@@ -557,13 +590,26 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
             </div>
 
             {/* Modal Footer */}
-            <div className="bg-slate-50 border-t border-slate-100 px-6 py-3.5 flex items-center justify-between text-xs text-slate-500 shrink-0">
-              <div className="flex items-center space-x-2">
+            <div className="bg-slate-50 border-t border-slate-100 px-6 py-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                {onShareArticle && buildActivitySharePayload(selectedActivity) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildActivitySharePayload(selectedActivity);
+                      if (payload) onShareArticle(payload);
+                    }}
+                    className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-extrabold px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Chia sẻ bài viết</span>
+                  </button>
+                )}
                 {isAdmin && (
                   <button
                     onClick={() => {
                       const act = selectedActivity;
-                      setSelectedActivity(null);
+                      closeActivityDetail();
                       const normalizedCat = normalizeActivityCategorySlug(act.category);
                       onEditCard({
                         sectionKey: 'activities',
@@ -578,7 +624,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                         extraField1Value: act.date,
                       });
                     }}
-                    className="bg-slate-900 hover:bg-black text-white font-bold px-3 py-1.5 rounded-lg flex items-center space-x-1 cursor-pointer transition-colors shadow-xs"
+                    className="bg-slate-900 hover:bg-black text-white font-bold px-3 py-2 rounded-xl flex items-center space-x-1 cursor-pointer transition-colors shadow-xs"
                   >
                     <Edit className="w-3.5 h-3.5" />
                     <span>Sửa hoạt động này</span>
@@ -586,7 +632,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                 )}
               </div>
               <button
-                onClick={() => setSelectedActivity(null)}
+                onClick={closeActivityDetail}
                 className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-5 py-2 rounded-xl cursor-pointer transition-colors shadow-xs"
               >
                 Đóng

@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Video as VideoIcon,
   ArrowLeft,
+  Share2,
 } from 'lucide-react';
 import { ArticleBlock, NewsItem, EditableCardPayload } from '../types';
 import { matchesVietnameseSearch } from '../searchUtils';
@@ -28,6 +29,7 @@ import {
   sanitizeDisplayText,
   serializeArticleContentPayload,
 } from '../videoHelpers';
+import { buildNewsSharePayload, ShareableArticlePayload } from '../shareHelpers';
 import { RichArticleRenderer } from './RichArticleRenderer';
 import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 
@@ -40,6 +42,7 @@ interface NewsSectionProps {
   onToggleFeatureNews?: (newsId: string) => void;
   onAddNews?: (news: Omit<NewsItem, 'id'>) => Promise<boolean | void> | void;
   onDeleteNews?: (newsId: string) => void;
+  onShareArticle?: (payload: ShareableArticlePayload) => void;
 }
 
 const PRESET_NEWS_IMAGES = [
@@ -80,6 +83,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
   onToggleFeatureNews,
   onAddNews,
   onDeleteNews,
+  onShareArticle,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -442,7 +446,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   onClick={() => onSelectNews(featured)}
                   className="inline-flex items-center bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2 rounded-xl text-xs transition-colors shadow-xs cursor-pointer"
@@ -450,6 +454,19 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                   <span>Xem Chi Tiết Bài Viết</span>
                   <ChevronRight className="w-4 h-4 ml-1" />
                 </button>
+                {onShareArticle && buildNewsSharePayload(featured) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildNewsSharePayload(featured);
+                      if (payload) onShareArticle(payload);
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold px-3.5 py-2 rounded-xl text-xs border border-emerald-200 transition-colors shadow-2xs cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Chia sẻ</span>
+                  </button>
+                )}
                 {featured.externalUrl && (
                   <a
                     href={featured.externalUrl}
@@ -609,19 +626,38 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
               </button>
 
-              {news.externalUrl && (
-                <a
-                  href={news.externalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center text-[11px] font-bold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 rounded-lg border border-sky-200 transition-colors shadow-2xs"
-                  title="Mở bài viết gốc trên trang báo"
-                >
-                  <span>Mở link gốc</span>
-                  <ExternalLink className="w-3 h-3 ml-1" />
-                </a>
-              )}
+              <div className="flex items-center gap-1.5">
+                {onShareArticle && buildNewsSharePayload(news) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const payload = buildNewsSharePayload(news);
+                      if (payload) onShareArticle(payload);
+                    }}
+                    title="Chia sẻ bài viết này"
+                    aria-label={`Chia sẻ ${news.title}`}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-3 h-3" />
+                    <span>Chia sẻ</span>
+                  </button>
+                )}
+
+                {news.externalUrl && (
+                  <a
+                    href={news.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center text-[11px] font-bold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 rounded-lg border border-sky-200 transition-colors shadow-2xs"
+                    title="Mở bài viết gốc trên trang báo"
+                  >
+                    <span>Mở link gốc</span>
+                    <ExternalLink className="w-3 h-3 ml-1" />
+                  </a>
+                )}
+              </div>
             </div>
           </div>
         ))}
@@ -688,14 +724,30 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 )}
               </nav>
 
-              <button
-                type="button"
-                onClick={() => onSelectNews(null)}
-                aria-label="Đóng bài viết"
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onShareArticle && buildNewsSharePayload(selectedNews) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildNewsSharePayload(selectedNews);
+                      if (payload) onShareArticle(payload);
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold px-3.5 py-2 rounded-xl text-xs transition-colors shadow-xs cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Chia sẻ bài viết</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onSelectNews(null)}
+                  aria-label="Đóng bài viết"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Scrollable Editorial Article Column */}
