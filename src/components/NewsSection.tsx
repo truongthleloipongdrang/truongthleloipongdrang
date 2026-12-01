@@ -22,8 +22,10 @@ import {
 import { ArticleBlock, NewsItem, EditableCardPayload } from '../types';
 import { matchesVietnameseSearch } from '../searchUtils';
 import {
+  containsMultimediaMarker,
   extractPlainTextFromArticle,
   getAllVideosFromArticle,
+  sanitizeDisplayText,
   serializeArticleContentPayload,
 } from '../videoHelpers';
 import { RichArticleRenderer } from './RichArticleRenderer';
@@ -204,7 +206,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       'hoat-dong': 'Sự Kiện',
     };
 
-    const finalSummary = summary.trim() || trimmedTitle;
+    const finalSummary = sanitizeDisplayText(summary.trim()) || trimmedTitle;
     const serializedBody =
       postMode === 'internal' && articleBlocks.length > 0
         ? serializeArticleContentPayload({ plainContent: content, blocks: articleBlocks })
@@ -354,7 +356,11 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                     itemId: featured.id,
                     title: featured.title,
                     subtitle: featured.categoryLabel,
-                    content: featured.content,
+                    content: extractPlainTextFromArticle({
+                      content: featured.content || featured.summary,
+                      blocks: featured.blocks,
+                      videos: featured.videos,
+                    }),
                     imageUrl: featured.imageUrl,
                     category: featured.category,
                     isFeatured: featured.isFeatured,
@@ -432,7 +438,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                   {featured.title}
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 line-clamp-4 leading-relaxed">
-                  {featured.summary}
+                  {sanitizeDisplayText(featured.summary)}
                 </p>
               </div>
 
@@ -504,7 +510,11 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                       itemId: news.id,
                       title: news.title,
                       subtitle: news.categoryLabel,
-                      content: news.content,
+                      content: extractPlainTextFromArticle({
+                        content: news.content || news.summary,
+                        blocks: news.blocks,
+                        videos: news.videos,
+                      }),
                       imageUrl: news.imageUrl,
                       category: news.category,
                       isFeatured: news.isFeatured,
@@ -585,7 +595,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                   {news.title}
                 </h4>
                 <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
-                  {news.summary}
+                  {sanitizeDisplayText(news.summary)}
                 </p>
               </div>
             </div>
@@ -724,9 +734,9 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 </header>
 
                 {/* Opening Summary / Sapo */}
-                {selectedNews.summary && (
-                  <p className="text-[15px] sm:text-[17px] font-semibold text-slate-800 bg-emerald-50/55 px-4 sm:px-5 py-4 rounded-2xl border-l-4 border-emerald-700 leading-relaxed">
-                    {selectedNews.summary}
+                {sanitizeDisplayText(selectedNews.summary) && (
+                  <p className="text-[15px] sm:text-[17px] font-semibold text-slate-800 bg-emerald-50/55 px-4 sm:px-5 py-4 rounded-2xl border-l-4 border-emerald-700 leading-relaxed whitespace-pre-line">
+                    {sanitizeDisplayText(selectedNews.summary)}
                   </p>
                 )}
 
@@ -779,11 +789,16 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                 )}
 
                 {/* Rich Multimedia Body (paragraphs, subheadings, lists, ImageKit photos, 16:9 & 9:16 videos) */}
-                <RichArticleRenderer
-                  content={selectedNews.content || selectedNews.summary}
-                  blocks={selectedNews.blocks}
-                  videos={selectedNews.videos}
-                />
+                {(selectedNews.content ||
+                  (selectedNews.blocks && selectedNews.blocks.length > 0) ||
+                  (selectedNews.videos && selectedNews.videos.length > 0) ||
+                  containsMultimediaMarker(selectedNews.summary)) && (
+                  <RichArticleRenderer
+                    content={selectedNews.content || selectedNews.summary}
+                    blocks={selectedNews.blocks}
+                    videos={selectedNews.videos}
+                  />
+                )}
 
                 {/* Related News Section */}
                 {relatedNews.length > 0 && (

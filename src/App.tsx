@@ -64,6 +64,15 @@ import {
   getCanonicalActivityCategoryLabel,
   normalizeActivityCategorySlug,
 } from './activityCategoryHelpers';
+import {
+  buildVideoAttachmentFromUrl,
+  containsMultimediaMarker,
+  convertPlainTextToBlocks,
+  extractPlainTextFromArticle,
+  parseArticleContentPayload,
+  sanitizeDisplayText,
+  serializeArticleContentPayload,
+} from './videoHelpers';
 
 // Modals
 import { EditCardModal } from './components/EditCardModal';
@@ -236,13 +245,95 @@ function mergeGranularBundleOntoContent(
   };
 }
 
+const PREVIEW_MULTIMEDIA_SHOWCASE_ID = 'preview-multimedia-youtube-demo';
+
+function buildPreviewMultimediaShowcaseNews(): NewsItem {
+  const youtubeDemo = buildVideoAttachmentFromUrl('https://www.youtube.com/watch?v=M7lc1UVf-VE', {
+    id: 'vid-preview-yt-demo',
+    title: 'Video minh họa hoạt động học tập & trải nghiệm đa phương tiện',
+    caption: 'Video YouTube hiển thị trực tiếp, rõ nét, co giãn chuẩn trên máy tính và điện thoại.',
+  });
+
+  const blocks: NonNullable<NewsItem['blocks']> = [
+    {
+      id: 'blk-preview-1',
+      type: 'paragraph',
+      text: 'Sáng nay, **Trường Tiểu học Lê Lợi – Xã Pơng Drang, tỉnh Đắk Lắk** đã tổ chức chuyên đề trải nghiệm học tập kết hợp công nghệ số và truyền thông đa phương tiện dành cho toàn thể giáo viên và học sinh các khối lớp.',
+    },
+    {
+      id: 'blk-preview-2',
+      type: 'subheading',
+      text: 'Điểm nhấn trong chương trình hoạt động',
+    },
+    {
+      id: 'blk-preview-3',
+      type: 'list',
+      style: 'bullet',
+      items: [
+        'Học sinh hào hứng tham gia các góc trải nghiệm STEM, đọc sách và thực hành kỹ năng sống.',
+        'Giáo viên trình bày bài giảng trực quan kết hợp hình ảnh sinh động và video minh họa ngay trên lớp.',
+        'Phụ huynh dễ dàng theo dõi tin tức, hình ảnh và video hoạt động của nhà trường trên cả máy tính lẫn điện thoại.',
+      ],
+    },
+    {
+      id: 'blk-preview-4',
+      type: 'image',
+      imageUrl: 'https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=1000&q=80',
+      caption: 'Không khí học tập sôi nổi, thân thiện của thầy và trò Trường Tiểu học Lê Lợi.',
+      alt: 'Học sinh Trường Tiểu học Lê Lợi trong giờ học trải nghiệm',
+    },
+    ...(youtubeDemo.valid && youtubeDemo.video
+      ? [
+          {
+            id: 'blk-preview-5',
+            type: 'video' as const,
+            video: youtubeDemo.video,
+          },
+        ]
+      : []),
+    {
+      id: 'blk-preview-6',
+      type: 'paragraph',
+      text: 'Nhà trường trân trọng cảm ơn sự đồng hành của quý phụ huynh và tập thể sư phạm trong việc xây dựng *mái trường hạnh phúc, thân thiện và hiện đại* cho các em học sinh.',
+    },
+  ];
+
+  // Đóng gói qua đúng quy trình mã hóa thực tế để kiểm chứng trực quan việc giải mã & hiển thị sạch
+  const serializedContent = serializeArticleContentPayload({ blocks });
+
+  return {
+    id: PREVIEW_MULTIMEDIA_SHOWCASE_ID,
+    title: 'Ngày hội Trải nghiệm Học tập & Truyền thông Đa phương tiện (Bài mẫu xem trước)',
+    category: 'hoat-dong',
+    categoryLabel: 'Sự Kiện & Video',
+    summary:
+      'Ghi nhận không khí học tập sôi nổi cùng hình ảnh minh họa và video YouTube nhúng trực tiếp giúp phụ huynh, học sinh theo dõi dễ dàng trên mọi thiết bị.',
+    content: serializedContent,
+    blocks,
+    ...(youtubeDemo.valid && youtubeDemo.video ? { videos: [youtubeDemo.video] } : {}),
+    date: '01/12/2026',
+    author: 'Ban Truyền Thông Trường TH Lê Lợi',
+    imageUrl: 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=1000&q=80',
+    imageCaption: 'Khuôn viên xanh – sạch – đẹp của Trường Tiểu học Lê Lợi.',
+    isFeatured: true,
+    status: 'published',
+  };
+}
+
 export default function App() {
   const [currentSection, setCurrentSection] = useState<NavSection>('home');
   const [content, setContent] = useState<SiteContent>(() => {
     const initial = loadSiteContent();
+    // Trong Google AI Studio Preview ONLY: chèn 1 bài mẫu đa phương tiện sạch (văn bản + ảnh + YouTube)
+    // để người dùng kiểm chứng trực quan — tuyệt đối không ghi vào Firebase Production.
+    const newsWithPreviewShowcase =
+      isTrustedPreviewEnvironment() &&
+      !initial.news.some((n) => n.id === PREVIEW_MULTIMEDIA_SHOWCASE_ID)
+        ? [buildPreviewMultimediaShowcaseNews(), ...initial.news]
+        : initial.news;
     // Tách biệt tuyệt đối dữ liệu công khai và dữ liệu học sinh riêng tư:
     // Người chưa đăng nhập không bao giờ có sẵn danh sách học sinh trong trạng thái công khai.
-    return { ...initial, students: [] };
+    return { ...initial, news: newsWithPreviewShowcase, students: [] };
   });
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
@@ -1009,7 +1100,16 @@ export default function App() {
       }
     }
 
-    setEditCardData(payload);
+    const sanitizedPayload: EditableCardPayload =
+      (payload.sectionKey === 'news' || payload.sectionKey === 'activities') &&
+      containsMultimediaMarker(payload.content)
+        ? {
+            ...payload,
+            content: extractPlainTextFromArticle({ content: payload.content }),
+          }
+        : payload;
+
+    setEditCardData(sanitizedPayload);
     setIsEditModalOpen(true);
   };
 
@@ -1191,7 +1291,16 @@ export default function App() {
               updatedCard.extraField4Value !== undefined
                 ? updatedCard.extraField4Value.trim()
                 : (updatedCard.sourceName ?? existingGranularNews.sourceName ?? '').trim();
-            const nextContentText = updatedCard.content || existingGranularNews.content;
+            const cleanInputText = sanitizeDisplayText(updatedCard.content || '');
+            const existingParsed = parseArticleContentPayload({
+              content: existingGranularNews.content,
+              blocks: existingGranularNews.blocks,
+              videos: existingGranularNews.videos,
+            });
+            const nextSummaryBase =
+              cleanInputText ||
+              existingParsed.plainText ||
+              sanitizeDisplayText(existingGranularNews.summary);
             showAdminNotice('⏳ Đang cập nhật trực tiếp bài viết giáo viên trên Cloud Firestore...', {
               sticky: true,
             });
@@ -1201,12 +1310,12 @@ export default function App() {
                 category: existingGranularNews.category,
                 categoryLabel: updatedCard.subtitle || existingGranularNews.categoryLabel,
                 summary:
-                  nextContentText.length > 180
-                    ? `${nextContentText.slice(0, 180)}...`
-                    : nextContentText,
-                content: nextContentText,
-                blocks: existingGranularNews.blocks,
-                videos: existingGranularNews.videos,
+                  nextSummaryBase.length > 180
+                    ? `${nextSummaryBase.slice(0, 180)}...`
+                    : nextSummaryBase,
+                content: cleanInputText || existingParsed.plainText,
+                blocks: existingParsed.blocks.length > 0 ? existingParsed.blocks : undefined,
+                videos: existingParsed.videos.length > 0 ? existingParsed.videos : undefined,
                 date: updatedCard.extraField1Value || existingGranularNews.date,
                 author: updatedCard.extraField2Value || existingGranularNews.author,
                 imageUrl: updatedCard.imageUrl || existingGranularNews.imageUrl,
@@ -1234,37 +1343,69 @@ export default function App() {
             return;
           }
 
-          nextContent.news = nextContent.news.map((n) =>
-            n.id === updatedCard.itemId
-              ? {
-                  ...n,
-                  title: updatedCard.title,
-                  categoryLabel: updatedCard.subtitle || n.categoryLabel,
-                  content: updatedCard.content,
-                  summary: updatedCard.content.slice(0, 150) + '...',
-                  imageUrl: updatedCard.imageUrl || n.imageUrl,
-                  date: updatedCard.extraField1Value || n.date,
-                  author: updatedCard.extraField2Value || n.author,
-                  isFeatured:
-                    updatedCard.isFeatured !== undefined
-                      ? updatedCard.isFeatured
-                      : n.isFeatured,
-                  isExternalLink: Boolean(
-                    updatedCard.extraField3Value?.trim() ||
-                      updatedCard.externalUrl ||
-                      n.externalUrl
-                  ),
-                  externalUrl:
-                    updatedCard.extraField3Value !== undefined
-                      ? updatedCard.extraField3Value.trim()
-                      : (updatedCard.externalUrl || n.externalUrl),
-                  sourceName:
-                    updatedCard.extraField4Value !== undefined
-                      ? updatedCard.extraField4Value.trim()
-                      : (updatedCard.sourceName || n.sourceName),
-                }
-              : n
-          );
+          nextContent.news = nextContent.news.map((n) => {
+            if (n.id !== updatedCard.itemId) return n;
+            const cleanUpdatedText = sanitizeDisplayText(updatedCard.content || '');
+            const existingParsed = parseArticleContentPayload({
+              content: n.content,
+              blocks: n.blocks,
+              videos: n.videos,
+            });
+            const preservedMediaBlocks = existingParsed.blocks.filter(
+              (b) => b.type === 'image' || b.type === 'video'
+            );
+            const hasExistingMedia =
+              preservedMediaBlocks.length > 0 || existingParsed.videos.length > 0;
+
+            let nextBlocks = n.blocks;
+            let nextSerializedContent = cleanUpdatedText;
+            if (hasExistingMedia) {
+              const textBlocks = convertPlainTextToBlocks(cleanUpdatedText);
+              const mergedBlocks = [...textBlocks, ...preservedMediaBlocks];
+              nextBlocks = mergedBlocks;
+              nextSerializedContent = serializeArticleContentPayload({
+                plainContent: cleanUpdatedText,
+                blocks: mergedBlocks,
+                videos: existingParsed.videos,
+              });
+            } else {
+              nextBlocks = undefined;
+            }
+
+            const cleanSummary =
+              cleanUpdatedText.length > 150
+                ? `${cleanUpdatedText.slice(0, 150)}...`
+                : cleanUpdatedText;
+
+            return {
+              ...n,
+              title: updatedCard.title,
+              categoryLabel: updatedCard.subtitle || n.categoryLabel,
+              content: nextSerializedContent,
+              ...(nextBlocks ? { blocks: nextBlocks } : { blocks: undefined }),
+              summary: cleanSummary,
+              imageUrl: updatedCard.imageUrl || n.imageUrl,
+              date: updatedCard.extraField1Value || n.date,
+              author: updatedCard.extraField2Value || n.author,
+              isFeatured:
+                updatedCard.isFeatured !== undefined
+                  ? updatedCard.isFeatured
+                  : n.isFeatured,
+              isExternalLink: Boolean(
+                updatedCard.extraField3Value?.trim() ||
+                  updatedCard.externalUrl ||
+                  n.externalUrl
+              ),
+              externalUrl:
+                updatedCard.extraField3Value !== undefined
+                  ? updatedCard.extraField3Value.trim()
+                  : (updatedCard.externalUrl || n.externalUrl),
+              sourceName:
+                updatedCard.extraField4Value !== undefined
+                  ? updatedCard.extraField4Value.trim()
+                  : (updatedCard.sourceName || n.sourceName),
+            };
+          });
         }
         break;
 

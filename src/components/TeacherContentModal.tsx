@@ -80,6 +80,7 @@ import {
   parseArticleContentPayload,
   parseVideoUrl,
   resolveSafePosterForVideos,
+  sanitizeDisplayText,
 } from '../videoHelpers';
 
 interface TeacherContentModalProps {
@@ -238,16 +239,14 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setEditingNews(item);
     setNewsTitle(item.title);
     setNewsCategory(item.category);
-    setNewsSummary(item.summary);
+    setNewsSummary(sanitizeDisplayText(item.summary));
     const parsedPayload = parseArticleContentPayload({
       content: item.content,
       blocks: item.blocks,
       videos: item.videos,
     });
     const initialBlocks =
-      item.blocks && item.blocks.length > 0
-        ? item.blocks
-        : parsedPayload.blocks && parsedPayload.blocks.length > 0
+      parsedPayload.blocks && parsedPayload.blocks.length > 0
         ? parsedPayload.blocks
         : convertPlainTextToBlocks(parsedPayload.plainText || item.content);
     setNewsContent(parsedPayload.plainText || '');
@@ -359,7 +358,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
     setActTitle(item.title);
     setActCategory(normalizeActivityCategorySlug(item.category));
     setActDate(item.date);
-    setActDesc(item.description);
+    setActDesc(sanitizeDisplayText(item.description));
     const parsedPayload = parseArticleContentPayload({
       content: item.content || '',
       blocks: item.blocks,
@@ -367,9 +366,7 @@ export const TeacherContentModal: React.FC<TeacherContentModalProps> = ({
       legacyVideoUrl: item.videoUrl,
     });
     const initialBlocks =
-      item.blocks && item.blocks.length > 0
-        ? item.blocks
-        : parsedPayload.blocks && parsedPayload.blocks.length > 0
+      parsedPayload.blocks && parsedPayload.blocks.length > 0
         ? parsedPayload.blocks
         : convertPlainTextToBlocks(parsedPayload.plainText || item.content || '');
     setActContent(parsedPayload.plainText || '');

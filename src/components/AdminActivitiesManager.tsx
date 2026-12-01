@@ -43,6 +43,7 @@ import {
   getAllVideosFromArticle,
   parseArticleContentPayload,
   parseVideoUrl,
+  sanitizeDisplayText,
   resolveSafePosterForVideos,
   serializeArticleContentPayload,
 } from '../videoHelpers';
@@ -134,7 +135,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
     setTitle(act.title);
     setDate(act.date || todayLabel());
     setCategory(normalizeActivityCategorySlug(act.category));
-    setDescription(act.description || '');
+    setDescription(sanitizeDisplayText(act.description || ''));
     const parsed = parseArticleContentPayload({
       content: act.content || '',
       blocks: act.blocks,
@@ -142,9 +143,7 @@ export const AdminActivitiesManager: React.FC<AdminActivitiesManagerProps> = ({
       legacyVideoUrl: act.videoUrl,
     });
     const initialBlocks =
-      act.blocks && act.blocks.length > 0
-        ? act.blocks
-        : parsed.blocks && parsed.blocks.length > 0
+      parsed.blocks && parsed.blocks.length > 0
         ? parsed.blocks
         : convertPlainTextToBlocks(parsed.plainText || act.content || '');
     setContent(parsed.plainText || '');

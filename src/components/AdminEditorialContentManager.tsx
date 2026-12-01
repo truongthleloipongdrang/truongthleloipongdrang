@@ -76,6 +76,7 @@ import {
   parseArticleContentPayload,
   parseVideoUrl,
   resolveSafePosterForVideos,
+  sanitizeDisplayText,
 } from '../videoHelpers';
 
 export type EditorialSectionFilter =
@@ -377,14 +378,12 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         videos: it.videos,
       });
       const initialBlocks =
-        it.blocks && it.blocks.length > 0
-          ? it.blocks
-          : parsed.blocks && parsed.blocks.length > 0
+        parsed.blocks && parsed.blocks.length > 0
           ? parsed.blocks
           : convertPlainTextToBlocks(parsed.plainText || it.content);
       setNewsTitle(it.title);
       setNewsCategory(it.category);
-      setNewsSummary(it.summary);
+      setNewsSummary(sanitizeDisplayText(it.summary));
       setNewsContent(parsed.plainText || '');
       setNewsBlocks(
         initialBlocks.length > 0
@@ -406,15 +405,13 @@ export const AdminEditorialContentManager: React.FC<AdminEditorialContentManager
         legacyVideoUrl: it.videoUrl,
       });
       const initialBlocks =
-        it.blocks && it.blocks.length > 0
-          ? it.blocks
-          : parsed.blocks && parsed.blocks.length > 0
+        parsed.blocks && parsed.blocks.length > 0
           ? parsed.blocks
           : convertPlainTextToBlocks(parsed.plainText || it.content || '');
       setActTitle(it.title);
       setActCategory(normalizeActivityCategorySlug(it.category));
       setActDate(it.date);
-      setActDesc(it.description);
+      setActDesc(sanitizeDisplayText(it.description));
       setActContent(parsed.plainText || '');
       setActBlocks(
         initialBlocks.length > 0

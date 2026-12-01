@@ -27,8 +27,10 @@ import {
 } from '../activityCategoryHelpers';
 import { matchesVietnameseSearch } from '../searchUtils';
 import {
+  containsMultimediaMarker,
   extractPlainTextFromArticle,
   getAllVideosFromArticle,
+  sanitizeDisplayText,
 } from '../videoHelpers';
 import { RichArticleRenderer } from './RichArticleRenderer';
 
@@ -316,7 +318,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                           itemId: act.id,
                           title: act.title,
                           subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
-                          content: act.description,
+                          content: sanitizeDisplayText(act.description),
                           imageUrl: act.imageUrl,
                           category: normalizedCat,
                           highlight: act.highlight,
@@ -384,7 +386,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                       {act.title}
                     </h3>
                     <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
-                      {act.description}
+                      {sanitizeDisplayText(act.description)}
                     </p>
                   </div>
                 </div>
@@ -492,34 +494,50 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                 {selectedActivity.title}
               </h2>
 
-              <div className="bg-emerald-50/80 border-l-4 border-emerald-600 p-4 sm:p-5 rounded-r-2xl space-y-1">
-                <div className="text-[11px] uppercase font-black text-emerald-800 tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Nội dung & Mục tiêu hoạt động</span>
-                </div>
-                <p className="text-sm font-semibold text-slate-700 leading-relaxed">
-                  {selectedActivity.description}
-                </p>
-              </div>
+              {(() => {
+                const cleanDesc = sanitizeDisplayText(selectedActivity.description);
+                const rawBody =
+                  selectedActivity.content ||
+                  (containsMultimediaMarker(selectedActivity.description)
+                    ? selectedActivity.description
+                    : '');
+                const shouldRenderBody =
+                  Boolean(
+                    rawBody &&
+                      (containsMultimediaMarker(rawBody) ||
+                        sanitizeDisplayText(rawBody) !== cleanDesc)
+                  ) ||
+                  Boolean(selectedActivity.blocks && selectedActivity.blocks.length > 0) ||
+                  selectedVideos.length > 0;
 
-              {/* Rich multimedia body (paragraphs, images, multi-platform videos — supports photo-only, video-only, and mixed) */}
-              {(selectedActivity.content ||
-                (selectedActivity.blocks && selectedActivity.blocks.length > 0) ||
-                selectedVideos.length > 0) && (
-                <div className="pt-1">
-                  <RichArticleRenderer
-                    content={
-                      selectedActivity.content &&
-                      selectedActivity.content !== selectedActivity.description
-                        ? selectedActivity.content
-                        : ''
-                    }
-                    blocks={selectedActivity.blocks}
-                    videos={selectedActivity.videos}
-                    legacyVideoUrl={selectedActivity.videoUrl}
-                  />
-                </div>
-              )}
+                return (
+                  <>
+                    {cleanDesc && (
+                      <div className="bg-emerald-50/80 border-l-4 border-emerald-600 p-4 sm:p-5 rounded-r-2xl space-y-1">
+                        <div className="text-[11px] uppercase font-black text-emerald-800 tracking-wider flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Nội dung & Mục tiêu hoạt động</span>
+                        </div>
+                        <p className="text-sm font-semibold text-slate-700 leading-relaxed whitespace-pre-line">
+                          {cleanDesc}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Rich multimedia body (paragraphs, images, multi-platform videos — supports photo-only, video-only, and mixed) */}
+                    {shouldRenderBody && (
+                      <div className="pt-1">
+                        <RichArticleRenderer
+                          content={rawBody}
+                          blocks={selectedActivity.blocks}
+                          videos={selectedActivity.videos}
+                          legacyVideoUrl={selectedActivity.videoUrl}
+                        />
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Informative metadata cards */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
@@ -552,7 +570,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                         itemId: act.id,
                         title: act.title,
                         subtitle: getCanonicalActivityCategoryLabel(normalizedCat),
-                        content: act.description,
+                        content: sanitizeDisplayText(act.description),
                         imageUrl: act.imageUrl,
                         category: normalizedCat,
                         highlight: act.highlight,

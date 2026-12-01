@@ -4,6 +4,7 @@ import type { ArticleBlock, VideoAttachment } from '../types';
 import {
   parseArticleContentPayload,
   parseSafeInlineTokens,
+  sanitizeDisplayText,
 } from '../videoHelpers';
 import { ResponsiveVideoPlayer } from './ResponsiveVideoPlayer';
 
@@ -18,7 +19,8 @@ interface RichArticleRendererProps {
 }
 
 const SafeInlineText: React.FC<{ text: string }> = ({ text }) => {
-  const tokens = parseSafeInlineTokens(text);
+  const safeText = sanitizeDisplayText(text);
+  const tokens = parseSafeInlineTokens(safeText);
   return (
     <>
       {tokens.map((token, idx) => {
@@ -92,7 +94,7 @@ export const RichArticleRenderer: React.FC<RichArticleRendererProps> = ({
                 key={block.id}
                 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight pt-3 border-b border-emerald-100 pb-1.5 leading-snug"
               >
-                {block.text}
+                {sanitizeDisplayText(block.text)}
               </h3>
             );
           }
@@ -135,19 +137,21 @@ export const RichArticleRenderer: React.FC<RichArticleRendererProps> = ({
           }
 
           if (block.type === 'image') {
+            const cleanCaption = block.caption ? sanitizeDisplayText(block.caption) : '';
+            const cleanAlt = block.alt ? sanitizeDisplayText(block.alt) : '';
             return (
               <figure key={block.id} className="my-5 space-y-2">
                 <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 shadow-xs">
                   <img
                     src={block.imageUrl}
-                    alt={block.alt || block.caption || 'Hình ảnh minh họa bài viết'}
+                    alt={cleanAlt || cleanCaption || 'Hình ảnh minh họa bài viết'}
                     loading="lazy"
                     className="w-full max-h-[520px] object-contain mx-auto bg-slate-50"
                   />
                 </div>
-                {block.caption && (
+                {cleanCaption && (
                   <figcaption className="text-center text-xs text-slate-500 italic px-2 leading-relaxed">
-                    {block.caption}
+                    {cleanCaption}
                   </figcaption>
                 )}
               </figure>

@@ -89,11 +89,13 @@ import { AdminGalleryManager } from './AdminGalleryManager';
 import { MultimediaArticleEditor } from './MultimediaArticleEditor';
 import { getPublicContentByteSize } from '../mediaHelpers';
 import {
+  containsMultimediaMarker,
   convertPlainTextToBlocks,
   extractPlainTextFromArticle,
   getAllVideosFromArticle,
   parseArticleContentPayload,
   resolveSafePosterForVideos,
+  sanitizeDisplayText,
   serializeArticleContentPayload,
 } from '../videoHelpers';
 import {
@@ -2200,7 +2202,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       const newsVideos = getAllVideosFromArticle(item);
                       const isExpanded = expandedNewsEditorId === item.id;
                       const currentBlocks = (() => {
-                        if (item.blocks && item.blocks.length > 0) return item.blocks;
                         const parsed = parseArticleContentPayload({
                           content: item.content,
                           blocks: item.blocks,
@@ -2250,7 +2251,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           </div>
                           <textarea
                             rows={2}
-                            value={item.summary}
+                            value={
+                              containsMultimediaMarker(item.summary)
+                                ? sanitizeDisplayText(item.summary)
+                                : item.summary
+                            }
                             onChange={(e) => {
                               const updated = [...draft.news];
                               updated[idx] = { ...updated[idx], summary: e.target.value };
