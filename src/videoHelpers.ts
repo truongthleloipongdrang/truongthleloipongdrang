@@ -8,7 +8,7 @@ import type {
 import { validateHttpsImageUrl } from './mediaHelpers';
 
 export const DEFAULT_VIDEO_POSTER_URL =
-  'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=960&q=80';
+  'https://ik.imagekit.io/anhtruonghoc/HINH_ANH/Hoat_dong/t%E1%BA%ADp%20th%E1%BB%83%20th%E1%BA%A7y%20c%C3%B4%2023-24.jpg?updatedAt=1795918928708';
 
 export const VIDEO_PLATFORM_LABELS: Record<VideoPlatform, string> = {
   youtube: 'YouTube',

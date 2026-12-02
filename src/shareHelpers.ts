@@ -13,7 +13,7 @@ import {
   type ResolvedSocialImageSource,
 } from './shareImageHelpers';
 
-export const SCHOOL_SHARE_SITE_NAME = 'Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk';
+export const SCHOOL_SHARE_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk';
 export const SCHOOL_CANONICAL_BASE_URL =
   'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
 

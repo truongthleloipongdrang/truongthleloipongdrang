@@ -141,7 +141,7 @@ export const ShareArticleModal: React.FC<ShareArticleModalProps> = ({
                 Chia Sẻ Bài Viết
               </h3>
               <p className="text-[11px] text-emerald-100 truncate">
-                Trường Tiểu học Lê Lợi – Pơng Drang
+                Trường Tiểu học Lê Lợi – Xã Pơng Drang
               </p>
             </div>
           </div>
