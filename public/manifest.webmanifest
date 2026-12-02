@@ -1,12 +1,25 @@
 {
-  "name": "Trường Tiểu Học Lê Lợi - Pơng Drang",
-  "short_name": "TH Lê Lợi",
-  "description": "Cổng thông tin điện tử Trường Tiểu Học Lê Lợi, Thôn Ea Tút, Xã Pơng Drang, Tỉnh Đắk Lắk",
+  "name": "Trường Tiểu học Lê Lợi – Xã Pơng Drang",
+  "short_name": "Trường Tiểu học Lê Lợi",
+  "lang": "vi",
+  "description": "Cổng thông tin điện tử chính thức của Trường Tiểu học Lê Lợi, xã Pơng Drang, tỉnh Đắk Lắk. Cập nhật tin tức, hoạt động giáo dục, tuyển sinh, tài liệu và thông tin nhà trường.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#064e3b",
   "theme_color": "#065f46",
   "icons": [
+    {
+      "src": "./favicon-96x96.png",
+      "sizes": "96x96",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "./favicon.svg",
       "sizes": "any",
