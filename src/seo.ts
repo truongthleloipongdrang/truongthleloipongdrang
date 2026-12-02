@@ -2,15 +2,16 @@ import { NavSection } from './types';
 import { DEFAULT_SCHOOL_OG_IMAGE } from './shareImageHelpers';
 
 const CANONICAL_BASE_URL = 'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
-const SITE_NAME = 'Trường Tiểu học Lê Lợi';
+const SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang';
+const SHORT_SITE_NAME = 'Trường Tiểu học Lê Lợi';
 
 const SECTION_SEO_TITLES: Record<NavSection, { title: string; desc: string }> = {
   home: {
-    title: 'Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk',
-    desc: 'Cổng thông tin điện tử Trường Tiểu học Lê Lợi. Nơi cập nhật tin tức, hoạt động giáo dục và thông tin nhà trường.',
+    title: 'Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk',
+    desc: 'Cổng thông tin điện tử chính thức của Trường Tiểu học Lê Lợi, xã Pơng Drang, tỉnh Đắk Lắk. Cập nhật tin tức, hoạt động giáo dục, tuyển sinh, tài liệu và thông tin nhà trường.',
   },
   about: {
-    title: 'Giới Thiệu Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk',
+    title: 'Giới Thiệu Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk',
     desc: 'Tìm hiểu lịch sử hình thành, sứ mệnh, tầm nhìn, giá trị cốt lõi và cơ sở vật chất gồm trường chính Thôn Ea Tút cùng 2 phân hiệu của Trường Tiểu học Lê Lợi.',
   },
   staff: {
@@ -97,7 +98,7 @@ export function updateArticleSeo(
     return;
   }
 
-  const fullTitle = `${article.title} | ${SITE_NAME}`;
+  const fullTitle = `${article.title} | ${SHORT_SITE_NAME}`;
   const cleanDesc = article.description || SECTION_SEO_TITLES[fallbackSection]?.desc || SECTION_SEO_TITLES.home.desc;
   const image = article.imageUrl && /^https:\/\//i.test(article.imageUrl)
     ? article.imageUrl

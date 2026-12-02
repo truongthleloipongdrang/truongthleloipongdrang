@@ -35,7 +35,7 @@ export const Footer: React.FC<FooterProps> = ({
               <div className="w-12 h-12 rounded-2xl bg-white p-1 flex items-center justify-center shrink-0">
                 <img
                   src="./favicon.svg"
-                  alt="Huy hiệu trường Lê Lợi"
+                  alt="Logo Trường Tiểu học Lê Lợi – Xã Pơng Drang"
                   className="w-full h-full object-contain"
                 />
               </div>

@@ -22,8 +22,9 @@ import {
   type ResolvedSocialImageSource,
 } from './shareImageHelpers';
 
-export const SCHOOL_SITE_NAME = 'Trường Tiểu học Lê Lợi';
-export const SCHOOL_FULL_SITE_NAME = 'Trường Tiểu học Lê Lợi – Pơng Drang, Đắk Lắk';
+export const SCHOOL_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang';
+export const SCHOOL_SHORT_NAME = 'Trường Tiểu học Lê Lợi';
+export const SCHOOL_FULL_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk';
 export const SCHOOL_GITHUB_PAGES_BASE_URL =
   'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
 
@@ -412,7 +413,7 @@ export function collectPublicShareRecords(
  */
 export function renderSharePageHtml(record: StaticSharePageRecord): string {
   const safeTitle = escapeHtmlAttr(record.title);
-  const safeFullTitle = escapeHtmlText(`${record.title} | ${SCHOOL_SITE_NAME}`);
+  const safeFullTitle = escapeHtmlText(`${record.title} | ${SCHOOL_SHORT_NAME}`);
   const safeDesc = escapeHtmlAttr(record.description);
   const safeDescText = escapeHtmlText(record.description);
   const safeCategory = escapeHtmlText(record.categoryLabel);
@@ -446,6 +447,9 @@ export function renderSharePageHtml(record: StaticSharePageRecord): string {
     <meta name="description" content="${safeDesc}" />
     <meta name="robots" content="index, follow, max-image-preview:large" />
     <meta name="theme-color" content="#065f46" />
+    <link rel="icon" type="image/svg+xml" href="../../../favicon.svg" sizes="any" />
+    <link rel="icon" type="image/png" sizes="96x96" href="../../../favicon-96x96.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="../../../apple-touch-icon.png" />
     <link rel="canonical" href="${safeShareUrl}" />
 
     <!-- Open Graph / Zalo / Facebook -->

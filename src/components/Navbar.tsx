@@ -728,7 +728,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="w-full h-full rounded-2xl bg-white flex items-center justify-center p-1 sm:p-1.5 overflow-hidden">
                 <img
                   src="./favicon.svg"
-                  alt="Huy hiệu Trường Tiểu Học Lê Lợi"
+                  alt="Logo Trường Tiểu học Lê Lợi – Xã Pơng Drang"
                   className="w-full h-full object-contain"
                   onError={(e) => {
                     (e.target as HTMLElement).style.display = 'none';
