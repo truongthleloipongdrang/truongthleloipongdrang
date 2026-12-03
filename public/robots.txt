@@ -1,5 +1,5 @@
-# robots.txt for Truong Tieu Hoc Le Loi - Pong Drang, Dak Lak
+# robots.txt for Truong Tieu Hoc Le Loi - Xa Pong Drang, Dak Lak
 User-agent: *
 Allow: /
 
-Sitemap: https://truongthleloipongdrang.github.io/truongthleloipongdrang/sitemap.xml
+Sitemap: https://truongthleloipongdrang.github.io/sitemap.xml
