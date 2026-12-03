@@ -2,12 +2,70 @@ import { NavSection } from './types';
 import { DEFAULT_SCHOOL_OG_IMAGE } from './shareImageHelpers';
 
 const DEFAULT_ROOT_CANONICAL_URL = 'https://truongthleloipongdrang.github.io/';
-const CANONICAL_BASE_URL =
-  typeof __CANONICAL_SITE_URL__ !== 'undefined' && __CANONICAL_SITE_URL__
-    ? __CANONICAL_SITE_URL__
-    : typeof __PUBLIC_SITE_URL__ !== 'undefined' && __PUBLIC_SITE_URL__
-      ? __PUBLIC_SITE_URL__
+const LEGACY_SUBPATH_PREFIX = 'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
+
+function normalizeTrailingSlash(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return DEFAULT_ROOT_CANONICAL_URL;
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
+
+/**
+ * Chuẩn hóa mọi URL về địa chỉ chính tắc chính thức https://truongthleloipongdrang.github.io/:
+ * - Nếu URL thuộc thư mục cũ /truongthleloipongdrang/... -> ánh xạ đúng đường dẫn tương ứng sang địa chỉ gốc mới.
+ * - Với trang chia sẻ tĩnh /share/<slug>/<id>/?v=... -> loại bỏ tham số phá cache `?v=` khỏi canonical/og:url.
+ * - Tuyệt đối không trỏ tất cả bài viết về trang chủ.
+ */
+export function resolveCanonicalBaseUrl(): string {
+  const configured =
+    typeof __CANONICAL_SITE_URL__ !== 'undefined' && __CANONICAL_SITE_URL__
+      ? normalizeTrailingSlash(__CANONICAL_SITE_URL__)
       : DEFAULT_ROOT_CANONICAL_URL;
+
+  if (configured.toLowerCase().startsWith(LEGACY_SUBPATH_PREFIX)) {
+    return DEFAULT_ROOT_CANONICAL_URL;
+  }
+  return configured;
+}
+
+export function resolveCanonicalArticleUrl(rawUrl: string): string {
+  const canonicalBase = resolveCanonicalBaseUrl();
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return canonicalBase;
+
+  try {
+    const parsed = new URL(trimmed, canonicalBase);
+    const isSchoolGithubHost = parsed.hostname.toLowerCase() === 'truongthleloipongdrang.github.io';
+
+    if (isSchoolGithubHost) {
+      let cleanPath = parsed.pathname.replace(/^\/truongthleloipongdrang(?=\/|$)/i, '') || '/';
+      if (!cleanPath.startsWith('/')) {
+        cleanPath = `/${cleanPath}`;
+      }
+
+      // Trang chia sẻ tĩnh /share/<slug>/<id>/ -> bỏ tham số phá cache ?v=... khỏi canonical & og:url
+      if (/^\/share\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\/[^/]+\/?$/i.test(cleanPath)) {
+        const normalizedSharePath = cleanPath.endsWith('/') ? cleanPath : `${cleanPath}/`;
+        return `${canonicalBase}${normalizedSharePath.replace(/^\//, '')}`;
+      }
+
+      // Bài viết mở bằng query ?loai=<slug>&id=<id> -> giữ đúng 2 tham số định danh bài trên địa chỉ gốc mới
+      const loai = parsed.searchParams.get('loai');
+      const id = parsed.searchParams.get('id');
+      if (loai && id) {
+        return `${canonicalBase}?loai=${encodeURIComponent(loai)}&id=${encodeURIComponent(id)}`;
+      }
+
+      return `${canonicalBase}${cleanPath.replace(/^\//, '')}${parsed.search}`;
+    }
+
+    return parsed.toString();
+  } catch {
+    return canonicalBase;
+  }
+}
+
+const CANONICAL_BASE_URL = resolveCanonicalBaseUrl();
 const SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang';
 const SHORT_SITE_NAME = 'Trường Tiểu học Lê Lợi';
 
@@ -69,6 +127,7 @@ function setMetaContent(selector: string, content: string) {
 
 export function updatePageSeo(section: NavSection) {
   const seoInfo = SECTION_SEO_TITLES[section] || SECTION_SEO_TITLES.home;
+  const pageCanonical = resolveCanonicalBaseUrl();
   document.title = seoInfo.title;
 
   setMetaContent('meta[name="description"]', seoInfo.desc);
@@ -76,17 +135,17 @@ export function updatePageSeo(section: NavSection) {
   setMetaContent('meta[property="og:site_name"]', SITE_NAME);
   setMetaContent('meta[property="og:title"]', seoInfo.title);
   setMetaContent('meta[property="og:description"]', seoInfo.desc);
-  setMetaContent('meta[property="og:url"]', CANONICAL_BASE_URL);
+  setMetaContent('meta[property="og:url"]', pageCanonical);
   setMetaContent('meta[property="og:image"]', DEFAULT_OG_IMAGE);
   setMetaContent('meta[property="og:image:secure_url"]', DEFAULT_OG_IMAGE);
   setMetaContent('meta[name="twitter:title"]', seoInfo.title);
   setMetaContent('meta[name="twitter:description"]', seoInfo.desc);
-  setMetaContent('meta[name="twitter:url"]', CANONICAL_BASE_URL);
+  setMetaContent('meta[name="twitter:url"]', pageCanonical);
   setMetaContent('meta[name="twitter:image"]', DEFAULT_OG_IMAGE);
 
   const canonical = document.querySelector('link[rel="canonical"]');
   if (canonical) {
-    canonical.setAttribute('href', CANONICAL_BASE_URL);
+    canonical.setAttribute('href', pageCanonical);
   }
 }
 
@@ -109,6 +168,7 @@ export function updateArticleSeo(
   const image = article.imageUrl && /^https:\/\//i.test(article.imageUrl)
     ? article.imageUrl
     : DEFAULT_OG_IMAGE;
+  const canonicalArticleUrl = resolveCanonicalArticleUrl(article.url);
 
   document.title = fullTitle;
   setMetaContent('meta[name="description"]', cleanDesc);
@@ -116,16 +176,17 @@ export function updateArticleSeo(
   setMetaContent('meta[property="og:site_name"]', SITE_NAME);
   setMetaContent('meta[property="og:title"]', fullTitle);
   setMetaContent('meta[property="og:description"]', cleanDesc);
-  setMetaContent('meta[property="og:url"]', article.url);
+  setMetaContent('meta[property="og:url"]', canonicalArticleUrl);
   setMetaContent('meta[property="og:image"]', image);
   setMetaContent('meta[property="og:image:secure_url"]', image);
   setMetaContent('meta[name="twitter:title"]', fullTitle);
   setMetaContent('meta[name="twitter:description"]', cleanDesc);
-  setMetaContent('meta[name="twitter:url"]', article.url);
+  setMetaContent('meta[name="twitter:url"]', canonicalArticleUrl);
   setMetaContent('meta[name="twitter:image"]', image);
 
   const canonical = document.querySelector('link[rel="canonical"]');
   if (canonical) {
-    canonical.setAttribute('href', article.url);
+    canonical.setAttribute('href', canonicalArticleUrl);
   }
 }
+

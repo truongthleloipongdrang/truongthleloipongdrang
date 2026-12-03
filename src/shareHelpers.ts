@@ -254,17 +254,26 @@ export function sanitizeShareItemId(rawId: string | undefined | null): string {
 }
 
 /**
- * Xác định URL gốc đang chạy (GitHub Pages hoặc Google AI Studio Preview) để đường dẫn chia sẻ hoạt động ngay.
+ * Xác định URL gốc dùng cho liên kết chia sẻ mới (Zalo, Facebook, Telegram, WhatsApp, Email):
+ * - Trên tên miền chính thức `truongthleloipongdrang.github.io` (kể cả đang truy cập địa chỉ cũ `/truongthleloipongdrang/`):
+ *   luôn ưu tiên địa chỉ gốc chính thức `https://truongthleloipongdrang.github.io/`.
+ * - Trên môi trường xem trước Google AI Studio hoặc localhost: dùng đúng origin hiện tại để kiểm thử trực tiếp.
  */
 export function resolveCurrentBaseUrl(explicitBaseUrl?: string): string {
   if (explicitBaseUrl && explicitBaseUrl.trim()) {
     return explicitBaseUrl.trim();
   }
   if (loadedShareManifestBaseUrl) {
+    if (loadedShareManifestBaseUrl.toLowerCase().startsWith(SCHOOL_LEGACY_BASE_URL)) {
+      return SCHOOL_CANONICAL_BASE_URL;
+    }
     return loadedShareManifestBaseUrl;
   }
   if (typeof window !== 'undefined' && window.location) {
-    const { origin, pathname } = window.location;
+    const { origin, pathname, hostname } = window.location;
+    if ((hostname || '').toLowerCase() === 'truongthleloipongdrang.github.io') {
+      return SCHOOL_CANONICAL_BASE_URL;
+    }
     if (origin && origin !== 'null' && /^https?:\/\//i.test(origin)) {
       return `${origin}${pathname || '/'}`;
     }
