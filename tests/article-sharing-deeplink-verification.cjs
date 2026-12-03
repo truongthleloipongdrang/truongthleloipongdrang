@@ -25,6 +25,78 @@ function readSource(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
+/**
+ * Xác minh ranh giới bảo mật Firestore Rules tương thích cả 2 cấu trúc kho:
+ * - Kho Private (AI Studio): có `firestore.rules` Production ở thư mục gốc -> kiểm tra đầy đủ Production rules.
+ * - Kho Public (`truongthleloipongdrang/truongthleloipongdrang`): KHÔNG chứa `firestore.rules` Production
+ *   (được giữ riêng tư tại kho Private & Firebase Console), chỉ có `tests/firestore.rules` phục vụ kiểm thử ->
+ *   kiểm tra trung thực các quy tắc hiện có trong `tests/firestore.rules` + ranh giới client trong `src/`,
+ *   KHÔNG giả định tương đương Production và ghi rõ giới hạn.
+ * - Nếu THIẾU CẢ HAI tệp -> BẮT BUỘC FAIL, không bỏ qua âm thầm.
+ */
+function verifyFirestoreRulesBoundary(repoRoot) {
+  const shareHelpersSrc = fs.readFileSync(path.join(repoRoot, 'src', 'shareHelpers.ts'), 'utf8');
+  assert.strictEqual(
+    /['"`](privateStudents|parentLinks|studentResults|admissions|feedback)['"`]/.test(shareHelpersSrc),
+    false,
+    'src/shareHelpers.ts tuyệt đối không được tham chiếu tới dữ liệu riêng tư'
+  );
+
+  const rootRulesPath = path.join(repoRoot, 'firestore.rules');
+  const testFixtureRulesPath = path.join(repoRoot, 'tests', 'firestore.rules');
+
+  if (fs.existsSync(rootRulesPath)) {
+    const rulesSrc = fs.readFileSync(rootRulesPath, 'utf8');
+    assert.match(
+      rulesSrc,
+      /match\s+\/siteData\/privateStudents\s*\{[\s\S]*?allow\s+get:\s*if\s+isAdmin\(\);[\s\S]*?allow\s+list:\s*if\s+false;/,
+      'firestore.rules gốc giữ nguyên bảo vệ siteData/privateStudents (chỉ Admin, cấm list)'
+    );
+    assert.ok(
+      rulesSrc.includes('match /parentLinks/{parentUid}') && rulesSrc.includes('match /studentResults/{studentId}'),
+      'firestore.rules gốc giữ nguyên bảo vệ parentLinks và studentResults'
+    );
+    assert.match(
+      rulesSrc,
+      /match\s+\/\{document=\*\*\}\s*\{[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/,
+      'firestore.rules gốc phải giữ nguyên default deny'
+    );
+    return { mode: 'production-root', rulesPath: rootRulesPath };
+  }
+
+  if (fs.existsSync(testFixtureRulesPath)) {
+    const testRulesSrc = fs.readFileSync(testFixtureRulesPath, 'utf8');
+    assert.match(
+      testRulesSrc,
+      /match\s+\/siteData\/privateStudents\s*\{[\s\S]*?allow\s+get:\s*if\s+isAdmin\(\);[\s\S]*?allow\s+list:\s*if\s+false;/,
+      'tests/firestore.rules giữ nguyên bảo vệ siteData/privateStudents (chỉ Admin, cấm list)'
+    );
+    assert.match(
+      testRulesSrc,
+      /match\s+\/userRoles\/\{userId\}\s*\{[\s\S]*?allow\s+create,\s*update:\s*if\s+isSuperAdmin\(\)/,
+      'tests/firestore.rules giữ nguyên khóa chống nâng quyền trên userRoles'
+    );
+    assert.match(
+      testRulesSrc,
+      /match\s+\/\{document=\*\*\}\s*\{[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/,
+      'tests/firestore.rules phải giữ nguyên default deny'
+    );
+
+    // Xác minh bổ sung biên giới truy cập parentLinks & studentResults ở tầng mã nguồn client
+    const fbAuthSrc = fs.readFileSync(path.join(repoRoot, 'src', 'firebaseAuthStore.ts'), 'utf8');
+    assert.match(fbAuthSrc, /doc\(db,\s*'parentLinks',\s*parentUid\)/, 'Client chỉ đọc parentLinks theo đúng UID phụ huynh');
+    assert.match(fbAuthSrc, /doc\(db,\s*'studentResults',\s*sid\)/, 'Client chỉ đọc từng hồ sơ studentResults được liên kết');
+    assert.doesNotMatch(fbAuthSrc, /collection\(db,\s*'studentResults'\)/, 'Client không được list toàn bộ studentResults');
+
+    return { mode: 'public-repo-test-fixture', rulesPath: testFixtureRulesPath };
+  }
+
+  assert.fail(
+    `Không tìm thấy cả firestore.rules ở thư mục gốc lẫn tests/firestore.rules tại ${repoRoot}. ` +
+      'Không được bỏ qua âm thầm bước kiểm tra bảo mật Firestore Rules.'
+  );
+}
+
 const shareHelpers = loadTsModule('src/shareHelpers.ts');
 const videoHelpers = loadTsModule('src/videoHelpers.ts');
 
@@ -534,17 +606,24 @@ async function main() {
     assert.ok(docsSrc.includes('openDocumentDetail'), 'DocumentsSection phải mở đúng tài liệu từ deep-link');
   });
 
-  // 10. Không ảnh hưởng chức năng hiện có (phân quyền RBAC, sửa bài, firestore.rules, thông báo Tuyển sinh & Ý kiến)
-  await runTest('10. Kiểm tra không hồi quy: RBAC, chỉnh sửa bài giáo viên, thông báo Tuyển sinh/Ý kiến và firestore.rules nguyên vẹn', () => {
+  // 10. Không ảnh hưởng chức năng hiện có (phân quyền RBAC, sửa bài, biên giới Firestore Rules, thông báo Tuyển sinh & Ý kiến)
+  await runTest('10. Kiểm tra không hồi quy: RBAC, chỉnh sửa bài giáo viên, thông báo Tuyển sinh/Ý kiến và biên giới bảo mật Firestore Rules', () => {
     const appSrc = readSource('src/App.tsx');
     assert.ok(appSrc.includes('pendingEditorialEditTarget'), 'Giữ nguyên luồng Quản trị viên sửa bài giáo viên');
     assert.ok(appSrc.includes('TeacherContentModal'), 'Giữ nguyên phân hệ đăng bài giáo viên');
     assert.ok(appSrc.includes('AdmissionsSummaryModal'), 'Giữ nguyên thông báo Tuyển sinh');
     assert.ok(appSrc.includes('pendingFeedbackCount'), 'Giữ nguyên thông báo Ý kiến');
 
-    const rulesSrc = readSource('firestore.rules');
-    assert.ok(rulesSrc.includes('privateStudents'), 'firestore.rules giữ nguyên bảo vệ privateStudents');
-    assert.ok(rulesSrc.includes('parentLinks'), 'firestore.rules giữ nguyên bảo vệ parentLinks');
+    const rulesAudit = verifyFirestoreRulesBoundary(ROOT);
+    if (rulesAudit.mode === 'production-root') {
+      console.log('   [Firestore Rules Audit] Chế độ: production-root (đã kiểm tra trực tiếp firestore.rules tại thư mục gốc).');
+    } else {
+      console.log(
+        '   [Firestore Rules Audit] Chế độ: public-repo-test-fixture (kho công khai không chứa firestore.rules Production; ' +
+          'đã kiểm tra tests/firestore.rules và biên giới client parentLinks/studentResults. ' +
+          'Lưu ý: tests/firestore.rules KHÔNG thay thế Firestore Rules Production — rules Production được xác minh tại kho Private / Firebase Console).'
+      );
+    }
 
     assert.ok(
       SCHOOL_SHARE_SITE_NAME.includes('Trường Tiểu học Lê Lợi'),

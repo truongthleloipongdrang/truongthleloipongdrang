@@ -95,6 +95,97 @@ test('7. Xác nhận vite.config.ts tự động tạo trang Open Graph trên m�
   assert.ok(fs.existsSync(path.join(ROOT, 'dist', 'share')));
 });
 
+test('8. Kiểm tra main.yml chuẩn hóa build địa chỉ cũ, KHÔNG ghi đè sitemap/robots, KHÔNG truyền GEMINI_API_KEY vào client build & đầy đủ cổng bảo mật', () => {
+  const { execFileSync } = require('child_process');
+  const deployRootWf = read('.github/workflows/deploy-root-site.yml');
+
+  // 1. Đúng biến môi trường được vite.config.ts hỗ trợ cho địa chỉ cũ
+  assert.ok(mainWf.includes('VITE_DEPLOY_TARGET: github-pages-legacy'));
+  assert.ok(mainWf.includes('VITE_BASE_PATH: /truongthleloipongdrang/'));
+  assert.ok(mainWf.includes('VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/'));
+  assert.ok(mainWf.includes('VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}'));
+  assert.ok(mainWf.includes('VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}'));
+  assert.ok(mainWf.includes('VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}'));
+  assert.ok(mainWf.includes('VITE_FIREBASE_ADMIN_EMAIL: ${{ vars.VITE_FIREBASE_ADMIN_EMAIL }}'));
+  assert.ok(mainWf.includes('REQUIRE_REMOTE_OG_FETCH:'));
+
+  // 2. Tuyệt đối KHÔNG ghi đè sitemap.xml / robots.txt từ public/ sau khi Vite đã build
+  assert.strictEqual(/cp\s+.*public\/sitemap\.xml/i.test(mainWf), false, 'main.yml không được cp public/sitemap.xml ghi đè dist/');
+  assert.strictEqual(/cp\s+.*public\/robots\.txt/i.test(mainWf), false, 'main.yml không được cp public/robots.txt ghi đè dist/');
+  assert.strictEqual(/cp\s+.*public\/sitemap\.xml/i.test(refreshWf), false, 'refresh-share-pages.yml không được cp public/sitemap.xml ghi đè dist/');
+  assert.strictEqual(/cp\s+.*public\/robots\.txt/i.test(refreshWf), false, 'refresh-share-pages.yml không được cp public/robots.txt ghi đè dist/');
+  assert.ok(mainWf.includes('public/google0e237b742541a6c7.html'), 'main.yml phải giữ nguyên mã xác minh Google Search Console');
+
+  // 3. Không truyền GEMINI_API_KEY vào bước npm run build của cả 3 workflow triển khai tĩnh
+  assert.strictEqual(/GEMINI_API_KEY:\s*\$\{\{\s*secrets\.GEMINI_API_KEY\s*\}\}/.test(mainWf), false, 'main.yml không truyền GEMINI_API_KEY vào client build');
+  assert.strictEqual(/GEMINI_API_KEY:\s*\$\{\{\s*secrets\.GEMINI_API_KEY\s*\}\}/.test(refreshWf), false, 'refresh-share-pages.yml không truyền GEMINI_API_KEY vào client build');
+  assert.strictEqual(/GEMINI_API_KEY:\s*\$\{\{\s*secrets\.GEMINI_API_KEY\s*\}\}/.test(deployRootWf), false, 'deploy-root-site.yml không truyền GEMINI_API_KEY vào client build');
+
+  // 4. Đầy đủ TypeScript, 5 bộ kiểm thử, cổng PII/secret và xác minh Open Graph Firestore
+  assert.ok(mainWf.includes('npx tsc --noEmit'));
+  assert.ok(mainWf.includes('node tests/root-migration-dual-build-verification.cjs'));
+  assert.ok(mainWf.includes('node tests/og-preview-static-pages-verification.cjs'));
+  assert.ok(mainWf.includes('node tests/article-sharing-deeplink-verification.cjs'));
+  assert.ok(mainWf.includes('node tests/github-pages-workflow-safety-verification.cjs'));
+  assert.ok(mainWf.includes('node tests/security-sync-verification.cjs'));
+  assert.ok(mainWf.includes('dist/admissions.json'));
+  assert.ok(mainWf.includes('dist/feedback.json'));
+  assert.ok(mainWf.includes('dist/privateStudents.json'));
+  assert.ok(mainWf.includes('dist/assets/aistudio'));
+  assert.ok(mainWf.includes('verified-complete'));
+
+  // 5. Không xung đột concurrency & không triển khai nhầm sang repo gốc
+  assert.ok(mainWf.includes('group: "pages"'), 'main.yml phải dùng chung concurrency group "pages" với refresh-share-pages.yml');
+  assert.ok(deployRootWf.includes('group: "deploy-root-site"'), 'deploy-root-site.yml phải dùng concurrency group độc lập');
+  assert.strictEqual(mainWf.includes('truongthleloipongdrang/truongthleloipongdrang.github.io'), false, 'main.yml tuyệt đối không được trỏ sang repository website gốc');
+  assert.ok(mainWf.includes('LEGACY_PAGES_DEPLOY_DISABLED'), 'main.yml phải có công tắc chuẩn bị ngừng địa chỉ cũ cho giai đoạn sau');
+
+  // 6. Thực thi thực tế script publish_gate của main.yml cho các kịch bản chặn/cho phép
+  const gateMatch = mainWf.match(/id:\s*publish_gate[\s\S]*?run:\s*\|\n([\s\S]*?)\n\s*- name:\s*Configure GitHub Pages/);
+  assert.ok(gateMatch, 'Phải tìm thấy script publish_gate trong main.yml');
+  const gateScript = gateMatch[1].replace(/^ {10}/gm, '');
+
+  function runMainPublishGate(envVars) {
+    const tmpOut = path.join(ROOT, `.tmp-main-gate-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
+    fs.writeFileSync(tmpOut, '', 'utf8');
+    try {
+      execFileSync('bash', ['-c', gateScript], {
+        cwd: ROOT,
+        stdio: 'pipe',
+        env: { ...process.env, GITHUB_OUTPUT: tmpOut, ...envVars },
+      });
+      const out = fs.readFileSync(tmpOut, 'utf8');
+      const m = out.match(/ready=(true|false)/);
+      return { exitCode: 0, ready: m ? m[1] : null };
+    } catch (err) {
+      return { exitCode: err.status || 1, ready: 'false' };
+    } finally {
+      fs.rmSync(tmpOut, { force: true });
+    }
+  }
+
+  // Nhánh thử nghiệm / PR -> chặn (ready=false, exit 0)
+  assert.deepStrictEqual(
+    runMainPublishGate({ IS_MAIN_PROD: 'false', LEGACY_DISABLED: '', OG_VERIFIED_FOR_PUBLISH: 'true', CAN_DEPLOY_PAGES: 'true' }),
+    { exitCode: 0, ready: 'false' }
+  );
+  // Khi bật LEGACY_PAGES_DEPLOY_DISABLED=true trong tương lai -> ngừng xuất bản địa chỉ cũ êm ái
+  assert.deepStrictEqual(
+    runMainPublishGate({ IS_MAIN_PROD: 'true', LEGACY_DISABLED: 'true', OG_VERIFIED_FOR_PUBLISH: 'true', CAN_DEPLOY_PAGES: 'true' }),
+    { exitCode: 0, ready: 'false' }
+  );
+  // Khi Open Graph Firestore chưa xác minh đầy đủ -> báo lỗi (exit 1) và chặn xuất bản
+  assert.strictEqual(
+    runMainPublishGate({ IS_MAIN_PROD: 'true', LEGACY_DISABLED: '', OG_VERIFIED_FOR_PUBLISH: 'false', CAN_DEPLOY_PAGES: 'true' }).exitCode,
+    1
+  );
+  // Khi hội đủ điều kiện trên nhánh main trong giai đoạn chuyển tiếp -> cho phép xuất bản địa chỉ cũ
+  assert.deepStrictEqual(
+    runMainPublishGate({ IS_MAIN_PROD: 'true', LEGACY_DISABLED: '', OG_VERIFIED_FOR_PUBLISH: 'true', CAN_DEPLOY_PAGES: 'true' }),
+    { exitCode: 0, ready: 'true' }
+  );
+});
+
 console.log(`\n=== KẾT QUẢ: ${passed}/${total} kiểm tra an toàn GitHub Pages workflow ĐẠT 100% ===`);
 if (passed !== total) {
   process.exit(1);

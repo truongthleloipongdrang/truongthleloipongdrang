@@ -48,6 +48,16 @@ const {
 
 const { buildVideoAttachmentFromUrl, serializeArticleContentPayload } = videoHelpers;
 
+function decodeHtmlEntities(raw) {
+  if (typeof raw !== 'string') return raw;
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 function extractMeta(html, attrName, attrValue) {
   const pattern = new RegExp(
     `<meta\\s+[^>]*${attrName}=["']${attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*content=["']([^"']*)["'][^>]*>`,
@@ -55,6 +65,100 @@ function extractMeta(html, attrName, attrValue) {
   );
   const m = html.match(pattern);
   return m ? m[1] : null;
+}
+
+function extractMetaDecoded(html, attrName, attrValue) {
+  const raw = extractMeta(html, attrName, attrValue);
+  return raw === null ? null : decodeHtmlEntities(raw);
+}
+
+function normalizeBaseUrlWithSlash(baseUrl) {
+  const raw = String(baseUrl || SCHOOL_GITHUB_PAGES_BASE_URL).trim();
+  const stripped = raw.split('?')[0].split('#')[0].replace(/\/index\.html$/i, '');
+  return stripped.endsWith('/') ? stripped : `${stripped}/`;
+}
+
+/**
+ * Xác minh ranh giới bảo mật Firestore Rules tương thích cả 2 cấu trúc kho:
+ * - Kho Private (AI Studio): có `firestore.rules` Production ở thư mục gốc -> kiểm tra đầy đủ Production rules.
+ * - Kho Public (`truongthleloipongdrang/truongthleloipongdrang`): KHÔNG chứa `firestore.rules` Production
+ *   (cố ý giữ riêng tư ngoài kho công khai), chỉ có mẫu kiểm thử `tests/firestore.rules` -> kiểm tra trung thực
+ *   mẫu kiểm thử hiện có + kiểm tra biên giới truy vấn công khai của `src/ogShareBuilder.ts`, và ghi rõ giới hạn.
+ * - Nếu THIẾU CẢ HAI tệp -> BẮT BUỘC FAIL, tuyệt đối không bỏ qua âm thầm.
+ */
+function verifyFirestoreRulesBoundary(repoRoot) {
+  const ogBuilderPath = path.join(repoRoot, 'src', 'ogShareBuilder.ts');
+  assert.ok(fs.existsSync(ogBuilderPath), `Thiếu tệp nguồn ${ogBuilderPath} để kiểm tra biên giới truy vấn công khai`);
+  const ogBuilderSrc = fs.readFileSync(ogBuilderPath, 'utf8');
+  assert.ok(
+    ogBuilderSrc.includes('/siteData/publicContent'),
+    'src/ogShareBuilder.ts phải chỉ định rõ nguồn công khai /siteData/publicContent'
+  );
+  assert.strictEqual(
+    ogBuilderSrc.includes('/siteData/privateStudents'),
+    false,
+    'src/ogShareBuilder.ts tuyệt đối không được truy vấn /siteData/privateStudents'
+  );
+  assert.strictEqual(
+    /['"`](privateStudents|studentResults|parentLinks|admissions|feedback|memberProfiles|userRoles)['"`]/.test(
+      ogBuilderSrc
+    ),
+    false,
+    'src/ogShareBuilder.ts tuyệt đối không được gọi tới các collection/tài liệu riêng tư'
+  );
+
+  const rootRulesPath = path.join(repoRoot, 'firestore.rules');
+  const testFixtureRulesPath = path.join(repoRoot, 'tests', 'firestore.rules');
+
+  if (fs.existsSync(rootRulesPath)) {
+    const rules = fs.readFileSync(rootRulesPath, 'utf8');
+    assert.match(
+      rules,
+      /match\s+\/siteData\/privateStudents\s*\{[\s\S]*?allow\s+get:\s*if\s+isAdmin\(\);[\s\S]*?allow\s+list:\s*if\s+false;/,
+      'firestore.rules gốc phải khóa siteData/privateStudents chỉ cho Admin (cấm list)'
+    );
+    assert.ok(
+      rules.includes('match /studentResults/{studentId}') && rules.includes('match /parentLinks/{parentUid}'),
+      'firestore.rules gốc phải giữ nguyên quy tắc bảo vệ studentResults và parentLinks'
+    );
+    assert.match(
+      rules,
+      /match\s+\/\{document=\*\*\}\s*\{[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/,
+      'firestore.rules gốc phải giữ nguyên default deny ở cuối tệp'
+    );
+    return {
+      mode: 'production-root',
+      rulesPath: rootRulesPath,
+    };
+  }
+
+  if (fs.existsSync(testFixtureRulesPath)) {
+    const testRules = fs.readFileSync(testFixtureRulesPath, 'utf8');
+    assert.match(
+      testRules,
+      /match\s+\/siteData\/privateStudents\s*\{[\s\S]*?allow\s+get:\s*if\s+isAdmin\(\);[\s\S]*?allow\s+list:\s*if\s+false;/,
+      'tests/firestore.rules phải giữ nguyên bảo vệ siteData/privateStudents (chỉ Admin, cấm list)'
+    );
+    assert.match(
+      testRules,
+      /match\s+\/userRoles\/\{userId\}\s*\{[\s\S]*?allow\s+create,\s*update:\s*if\s+isSuperAdmin\(\)/,
+      'tests/firestore.rules phải giữ nguyên chống tự nâng quyền trên userRoles'
+    );
+    assert.match(
+      testRules,
+      /match\s+\/\{document=\*\*\}\s*\{[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/,
+      'tests/firestore.rules phải giữ nguyên default deny cho mọi đường dẫn còn lại'
+    );
+    return {
+      mode: 'public-repo-test-fixture',
+      rulesPath: testFixtureRulesPath,
+    };
+  }
+
+  assert.fail(
+    `Không tìm thấy cả firestore.rules ở thư mục gốc lẫn tests/firestore.rules tại ${repoRoot}. ` +
+      'Không được bỏ qua âm thầm bước kiểm tra biên giới bảo mật Firestore Rules.'
+  );
 }
 
 let passed = 0;
@@ -275,8 +379,11 @@ async function main() {
       );
     });
 
-    // TEST 3: Kiểm tra HTML tĩnh thực tế trả về cho 3 bài viết khác nhau (không chạy JS)
-    await runTest('3. Kiểm tra trực tiếp HTML tĩnh sinh ra cho 3 bài khác nhau: mỗi bài có og:title, og:image, og:description, og:url hoàn toàn riêng biệt', () => {
+    // TEST 3: Kiểm tra HTML tĩnh thực tế cho cả 2 tình huống:
+    // (3A) 3 bài có 3 nguồn ảnh khác nhau -> bắt buộc sinh 3 og:image khác nhau hoàn toàn.
+    // (3B) Các bài dùng chung 1 ảnh minh họa hoặc cùng ảnh mặc định nhà trường -> cho phép trùng og:image
+    //      theo đúng dữ liệu nguồn nhưng vẫn bắt buộc og:title, og:description, og:url riêng biệt.
+    await runTest('3. Kiểm tra HTML tĩnh cho bài viết khác ảnh (3 og:image độc lập) và bài dùng chung ảnh / ảnh mặc định trường', async () => {
       const html1 = fs.readFileSync(
         path.join(tmpDist, 'share/tin-tuc', article1Book.id, 'index.html'),
         'utf8'
@@ -296,29 +403,30 @@ async function main() {
         { label: 'Bài 3 (STEM - thumbnail YouTube)', html: html3, expectedTitle: article3VideoThumbOnly.title, expectedSlug: 'hoat-dong', id: article3VideoThumbOnly.id },
       ].map((item) => ({
         ...item,
-        ogTitle: extractMeta(item.html, 'property', 'og:title'),
-        ogDescription: extractMeta(item.html, 'property', 'og:description'),
-        ogImage: extractMeta(item.html, 'property', 'og:image'),
-        ogUrl: extractMeta(item.html, 'property', 'og:url'),
-        ogType: extractMeta(item.html, 'property', 'og:type'),
-        twImage: extractMeta(item.html, 'name', 'twitter:image'),
+        ogTitle: extractMetaDecoded(item.html, 'property', 'og:title'),
+        ogDescription: extractMetaDecoded(item.html, 'property', 'og:description'),
+        ogImage: extractMetaDecoded(item.html, 'property', 'og:image'),
+        ogUrl: extractMetaDecoded(item.html, 'property', 'og:url'),
+        ogType: extractMetaDecoded(item.html, 'property', 'og:type'),
+        twImage: extractMetaDecoded(item.html, 'name', 'twitter:image'),
       }));
 
-      // Cả 3 ảnh, 3 tiêu đề, 3 URL phải khác nhau 100% và KHÔNG cái nào dùng ảnh phòng học chung!
+      // (3A) Cả 3 ảnh, 3 tiêu đề, 3 URL phải khác nhau 100% và khớp đúng nguồn dữ liệu từng bài!
       const uniqueImages = new Set(metas.map((m) => m.ogImage));
       const uniqueTitles = new Set(metas.map((m) => m.ogTitle));
       const uniqueUrls = new Set(metas.map((m) => m.ogUrl));
 
-      assert.strictEqual(uniqueImages.size, 3, '3 bài phải có 3 og:image hoàn toàn khác nhau');
+      assert.strictEqual(uniqueImages.size, 3, '3 bài giả lập có 3 ảnh nguồn khác nhau PHẢI sinh ra 3 og:image khác nhau');
       assert.strictEqual(uniqueTitles.size, 3, '3 bài phải có 3 og:title hoàn toàn khác nhau');
       assert.strictEqual(uniqueUrls.size, 3, '3 bài phải có 3 og:url hoàn toàn khác nhau');
 
       for (const m of metas) {
+        assert.strictEqual(m.ogTitle, m.expectedTitle, `[${m.label}] og:title phải khớp đúng tiêu đề nguồn`);
         assert.ok(m.ogTitle && !m.ogTitle.startsWith('Trường Tiểu học Lê Lợi – Pơng Drang'));
         assert.strictEqual(
           m.ogImage.includes('photo-1580582932707-520aed937b7b'),
           false,
-          `[${m.label}] KHÔNG được hiện ảnh phòng học mặc định`
+          `[${m.label}] KHÔNG được hiện ảnh phòng học Unsplash cũ`
         );
         assert.strictEqual(m.ogImage, m.twImage, `[${m.label}] twitter:image phải khớp og:image`);
         assert.strictEqual(
@@ -344,6 +452,124 @@ async function main() {
           m.html.includes(`../../../?loai=${m.expectedSlug}&id=${m.id}`),
           `[${m.label}] Đường dẫn đích phải mở đúng bài viết trên ứng dụng React`
         );
+      }
+
+      // (3B) Kiểm thử bài viết dùng chung ảnh minh họa & bài viết cùng dùng ảnh mặc định của nhà trường
+      const sharedCoverUrl = 'https://ik.imagekit.io/leloischool/su-kien/hoi-thi-chung-2026.jpg';
+      const sharedArticleA = {
+        id: 'news-dung-chung-anh-1',
+        title: 'Thông báo Lịch thi Olympic Tiếng Anh khối 4 năm học 2026 - 2027',
+        category: 'tin-tuc',
+        categoryLabel: 'Thông báo',
+        summary: 'Lịch thi chi tiết và danh sách phòng thi môn Tiếng Anh cho học sinh khối 4.',
+        content: 'Nội dung lịch thi khối 4.',
+        date: '05/12/2026',
+        author: 'Ban Chuyên môn',
+        imageUrl: sharedCoverUrl,
+        status: 'published',
+      };
+      const sharedArticleB = {
+        id: 'news-dung-chung-anh-2',
+        title: 'Thông báo Lịch thi Olympic Tiếng Anh khối 5 năm học 2026 - 2027',
+        category: 'tin-tuc',
+        categoryLabel: 'Thông báo',
+        summary: 'Lịch thi chi tiết và danh sách phòng thi môn Tiếng Anh cho học sinh khối 5.',
+        content: 'Nội dung lịch thi khối 5.',
+        date: '05/12/2026',
+        author: 'Ban Chuyên môn',
+        imageUrl: sharedCoverUrl,
+        status: 'published',
+      };
+      const defaultImageDocA = {
+        id: 'doc-thong-bao-khong-anh-1',
+        title: 'Kế hoạch nghỉ Tết Dương lịch năm 2027',
+        category: 'thong-bao',
+        categoryLabel: 'Văn bản',
+        description: 'Thông báo thời gian nghỉ lễ và lịch học bù của toàn trường.',
+        fileType: 'PDF',
+        fileSize: '320 KB',
+        uploadDate: '10/12/2026',
+        uploaderName: 'Văn thư',
+        downloads: 5,
+        downloadUrl: 'https://drive.google.com/file/d/example-doc-a/view',
+        status: 'published',
+      };
+      const defaultImageDocB = {
+        id: 'doc-thong-bao-khong-anh-2',
+        title: 'Nội quy bán trú và quy định đón trả học sinh học kỳ II',
+        category: 'thong-bao',
+        categoryLabel: 'Văn bản',
+        description: 'Hướng dẫn phụ huynh thời gian đưa đón và phối hợp quản lý học sinh.',
+        fileType: 'PDF',
+        fileSize: '410 KB',
+        uploadDate: '11/12/2026',
+        uploaderName: 'Ban Giám hiệu',
+        downloads: 9,
+        downloadUrl: 'https://drive.google.com/file/d/example-doc-b/view',
+        status: 'published',
+      };
+
+      const tmpDistShared = fs.mkdtempSync(path.join(os.tmpdir(), 'leloi-og-shared-img-'));
+      try {
+        const sharedRes = await generateStaticSharePagesToDist({
+          distDir: tmpDistShared,
+          baseUrl: SCHOOL_GITHUB_PAGES_BASE_URL,
+          skipRemoteFirestore: true,
+          explicitSources: {
+            baseContent: {
+              news: [article1Book, sharedArticleA, sharedArticleB],
+              documents: [defaultImageDocA, defaultImageDocB],
+            },
+          },
+        });
+
+        const readMetaFor = (slug, id) => {
+          const raw = fs.readFileSync(path.join(tmpDistShared, 'share', slug, id, 'index.html'), 'utf8');
+          return {
+            ogTitle: extractMetaDecoded(raw, 'property', 'og:title'),
+            ogDescription: extractMetaDecoded(raw, 'property', 'og:description'),
+            ogImage: extractMetaDecoded(raw, 'property', 'og:image'),
+            ogUrl: extractMetaDecoded(raw, 'property', 'og:url'),
+          };
+        };
+
+        const mSharedA = readMetaFor('tin-tuc', sharedArticleA.id);
+        const mSharedB = readMetaFor('tin-tuc', sharedArticleB.id);
+        const mDefaultA = readMetaFor('tai-lieu', defaultImageDocA.id);
+        const mDefaultB = readMetaFor('tai-lieu', defaultImageDocB.id);
+        const mDistinct = readMetaFor('tin-tuc', article1Book.id);
+
+        // 2 bài dùng chung ảnh minh họa: cho phép trùng og:image nhưng tiêu đề, mô tả, URL phải riêng biệt
+        assert.strictEqual(mSharedA.ogImage, mSharedB.ogImage, '2 bài dùng chung ảnh nguồn phải sinh cùng og:image tối ưu');
+        assert.ok(mSharedA.ogImage.includes('hoi-thi-chung-2026.jpg'), 'og:image phải khớp ảnh nguồn dùng chung');
+        assert.notStrictEqual(mSharedA.ogTitle, mSharedB.ogTitle);
+        assert.notStrictEqual(mSharedA.ogDescription, mSharedB.ogDescription);
+        assert.notStrictEqual(mSharedA.ogUrl, mSharedB.ogUrl);
+
+        // 2 tài liệu không có ảnh: cùng dùng ảnh mặc định của nhà trường, tiêu đề/mô tả/URL vẫn riêng biệt
+        assert.strictEqual(mDefaultA.ogImage, DEFAULT_SCHOOL_OG_IMAGE);
+        assert.strictEqual(mDefaultB.ogImage, DEFAULT_SCHOOL_OG_IMAGE);
+        assert.notStrictEqual(mDefaultA.ogTitle, mDefaultB.ogTitle);
+        assert.notStrictEqual(mDefaultA.ogDescription, mDefaultB.ogDescription);
+        assert.notStrictEqual(mDefaultA.ogUrl, mDefaultB.ogUrl);
+
+        // Bài có ảnh riêng vẫn phải khác nhóm dùng chung ảnh và khác ảnh mặc định nhà trường
+        const expectedUnique = new Set(sharedRes.records.map((r) => r.imageUrl));
+        const actualUnique = new Set([
+          mDistinct.ogImage,
+          mSharedA.ogImage,
+          mSharedB.ogImage,
+          mDefaultA.ogImage,
+          mDefaultB.ogImage,
+        ]);
+        assert.strictEqual(expectedUnique.size, 3, '5 bài gồm 3 nhóm ảnh nguồn (ảnh sách riêng, ảnh sự kiện dùng chung, ảnh mặc định trường)');
+        assert.strictEqual(
+          actualUnique.size,
+          expectedUnique.size,
+          'Số lượng og:image duy nhất sinh ra phải khớp chính xác dữ liệu nguồn (không bị gộp nhầm ảnh khác nhau)'
+        );
+      } finally {
+        fs.rmSync(tmpDistShared, { recursive: true, force: true });
       }
 
       console.log('\n   --- BẢNG SO SÁNH METADATA HTML TĨNH CỦA 3 BÀI KHÁC NHAU ---');
@@ -427,7 +653,7 @@ async function main() {
     });
 
     // TEST 6: Kiểm tra trang 404.html chuyển hướng an toàn & bản build thực tế dist/
-    await runTest('6. Kiểm tra dist/404.html chuyển hướng an toàn và kiểm tra bản build thật dist/share/ sau npm run build', () => {
+    await runTest('6. Kiểm tra dist/404.html chuyển hướng an toàn và đối chiếu chính xác metadata bản build thật dist/share/', () => {
       const html404 = fs.readFileSync(path.join(tmpDist, '404.html'), 'utf8');
       assert.ok(html404.includes('window.location.replace'));
       assert.ok(html404.includes('share\\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)'));
@@ -436,44 +662,166 @@ async function main() {
       const realDistManifestPath = path.join(ROOT, 'dist', 'share-manifest.json');
       assert.ok(fs.existsSync(realDistManifestPath), 'Bản build dist/ bắt buộc phải có dist/share-manifest.json');
       const realManifest = JSON.parse(fs.readFileSync(realDistManifestPath, 'utf8'));
-      assert.ok(realManifest.count >= 10, `dist/share-manifest.json phải có ít nhất 10 bài công khai (hiện có ${realManifest.count})`);
+      const minExpectedCount = realManifest.source === 'local-fallback' ? 10 : 1;
+      assert.ok(
+        realManifest.count >= minExpectedCount,
+        `dist/share-manifest.json phải có ít nhất ${minExpectedCount} bài công khai (hiện có ${realManifest.count})`
+      );
+
       const keys = Object.keys(realManifest.entries);
-      const sampleKeys = keys.slice(0, 3);
-      const sampleImages = new Set();
+      assert.strictEqual(
+        keys.length,
+        realManifest.count,
+        `Số lượng khóa trong dist/share-manifest.json (${keys.length}) phải khớp trường count (${realManifest.count})`
+      );
+
+      const normalizedBaseUrl = normalizeBaseUrlWithSlash(realManifest.baseUrl);
+
+      // Khi nguồn là local-fallback, tính lại chính xác dữ liệu kỳ vọng từ public/site-content.json
+      let expectedByKey = null;
+      if (realManifest.source === 'local-fallback') {
+        const localJsonPath = path.join(ROOT, 'public', 'site-content.json');
+        assert.ok(fs.existsSync(localJsonPath), 'Thiếu public/site-content.json để đối chiếu bản build local-fallback');
+        const localSiteContent = JSON.parse(fs.readFileSync(localJsonPath, 'utf8'));
+        const expectedRecords = ogBuilder.collectPublicShareRecords(
+          { baseContent: localSiteContent },
+          normalizedBaseUrl
+        );
+        expectedByKey = new Map(expectedRecords.map((rec) => [`${rec.slug}/${rec.id}`, rec]));
+      }
+
+      // Kiểm tra toàn bộ bài viết trong dist/share/ khi <= 200 bài (hoặc tối đa 200 bài mẫu)
+      const inspectKeys = keys.slice(0, 200);
+      const uniqueUrls = new Set();
+      const actualImages = new Set();
+      const expectedImages = new Set();
+      const imageSourceCounts = {};
+      const sampleLogKeys = new Set(keys.slice(0, 3));
+
       console.log(`\n   --- XÁC NHẬN TỪ BẢN BUILD THỰC TẾ dist/ (${realManifest.count} trang tĩnh, nguồn: ${realManifest.source}) ---`);
-      for (const key of sampleKeys) {
+
+      for (const key of inspectKeys) {
         const entry = realManifest.entries[key];
+        assert.ok(entry && entry.path && entry.v, `Mục manifest không hợp lệ cho ${key}`);
+
         const htmlFile = path.join(ROOT, 'dist', entry.path, 'index.html');
         assert.ok(fs.existsSync(htmlFile), `Thiếu tệp HTML tĩnh: ${htmlFile}`);
         const rawHtml = fs.readFileSync(htmlFile, 'utf8');
-        const ogImg = extractMeta(rawHtml, 'property', 'og:image');
-        const ogTit = extractMeta(rawHtml, 'property', 'og:title');
-        const ogUrl = extractMeta(rawHtml, 'property', 'og:url');
-        const ogDesc = extractMeta(rawHtml, 'property', 'og:description');
-        assert.ok(ogImg && ogImg.startsWith('https://'));
-        assert.ok(ogTit && ogTit.length > 5);
-        assert.strictEqual(ogImg.includes('photo-1580582932707-520aed937b7b'), false, `${key} không được dùng ảnh phòng học mặc định`);
-        sampleImages.add(ogImg);
-        console.log(`   [${key}]`);
-        console.log(`     og:url   = ${ogUrl}`);
-        console.log(`     og:title = ${ogTit}`);
-        console.log(`     og:image = ${ogImg}`);
-        console.log(`     og:desc  = ${ogDesc}`);
+
+        const ogImg = extractMetaDecoded(rawHtml, 'property', 'og:image');
+        const twImg = extractMetaDecoded(rawHtml, 'name', 'twitter:image');
+        const ogTit = extractMetaDecoded(rawHtml, 'property', 'og:title');
+        const ogUrl = extractMetaDecoded(rawHtml, 'property', 'og:url');
+        const ogDesc = extractMetaDecoded(rawHtml, 'property', 'og:description');
+
+        assert.ok(ogImg && ogImg.startsWith('https://'), `[${key}] og:image phải là URL HTTPS hợp lệ`);
+        assert.strictEqual(ogImg, twImg, `[${key}] twitter:image phải khớp chính xác og:image`);
+        assert.strictEqual(
+          ogImg.includes('photo-1580582932707-520aed937b7b'),
+          false,
+          `[${key}] không được dùng ảnh phòng học Unsplash cũ`
+        );
+        assert.ok(ogTit && ogTit.length > 5, `[${key}] og:title không được trống hoặc quá ngắn`);
+        assert.ok(ogDesc && ogDesc.length > 5, `[${key}] og:description không được trống`);
+        assert.strictEqual(
+          ogDesc.includes('LL_MULTIMEDIA_V1'),
+          false,
+          `[${key}] og:description không được lộ mã LL_MULTIMEDIA_V1`
+        );
+
+        const expectedShareUrl = `${normalizedBaseUrl}${entry.path}`;
+        assert.strictEqual(ogUrl, expectedShareUrl, `[${key}] og:url phải khớp chính xác trang chia sẻ tĩnh`);
+        assert.strictEqual(uniqueUrls.has(ogUrl), false, `[${key}] og:url bị trùng lặp: ${ogUrl}`);
+        uniqueUrls.add(ogUrl);
+
+        // Xác minh nhất quán với imageSource trong manifest (cho phép trùng ảnh khi dùng chung ảnh hoặc school-default)
+        if (entry.imageSource === 'school-default') {
+          assert.strictEqual(
+            ogImg,
+            DEFAULT_SCHOOL_OG_IMAGE,
+            `[${key}] imageSource=school-default bắt buộc dùng ảnh mặc định chính thức của nhà trường`
+          );
+        } else {
+          assert.notStrictEqual(
+            ogImg,
+            DEFAULT_SCHOOL_OG_IMAGE,
+            `[${key}] imageSource=${entry.imageSource} không được rơi ngược về ảnh mặc định của nhà trường`
+          );
+        }
+
+        // Xác minh hàm băm phiên bản v khớp chính xác bộ (og:title, og:description, og:image) của từng bài
+        const computedVersion = ogBuilder.computeOgVersionHash({
+          title: ogTit,
+          description: ogDesc,
+          imageUrl: ogImg,
+        });
+        assert.strictEqual(
+          computedVersion,
+          entry.v,
+          `[${key}] Mã phiên bản v (${entry.v}) không khớp metadata thực tế trong HTML (${computedVersion})`
+        );
+
+        // Khi có dữ liệu nguồn cục bộ (local-fallback), đối chiếu từng trường với dữ liệu nguồn
+        if (expectedByKey) {
+          const expectedRec = expectedByKey.get(key);
+          assert.ok(expectedRec, `[${key}] Có trong dist/share-manifest.json nhưng không khớp dữ liệu nguồn public/site-content.json`);
+          assert.strictEqual(ogTit, expectedRec.title, `[${key}] og:title không khớp dữ liệu nguồn`);
+          assert.strictEqual(ogDesc, expectedRec.description, `[${key}] og:description không khớp dữ liệu nguồn`);
+          assert.strictEqual(ogUrl, expectedRec.shareUrl, `[${key}] og:url không khớp dữ liệu nguồn`);
+          assert.strictEqual(
+            ogImg,
+            expectedRec.imageUrl,
+            `[${key}] og:image thực tế (${ogImg}) không khớp ảnh giải quyết từ dữ liệu nguồn (${expectedRec.imageUrl})`
+          );
+          expectedImages.add(expectedRec.imageUrl);
+        }
+
+        actualImages.add(ogImg);
+        const srcKey = entry.imageSource || 'unknown';
+        imageSourceCounts[srcKey] = (imageSourceCounts[srcKey] || 0) + 1;
+
+        if (sampleLogKeys.has(key)) {
+          console.log(`   [${key}] (imageSource=${srcKey})`);
+          console.log(`     og:url   = ${ogUrl}`);
+          console.log(`     og:title = ${ogTit}`);
+          console.log(`     og:image = ${ogImg}`);
+          console.log(`     og:desc  = ${ogDesc}`);
+        }
       }
-      assert.strictEqual(sampleImages.size, 3, '3 bài mẫu thật trong dist/share/ phải có 3 og:image hoàn toàn khác nhau');
+
+      if (expectedByKey) {
+        // Nếu dữ liệu nguồn có K ảnh khác nhau thì đầu ra dist/share/ PHẢI giữ nguyên đủ K ảnh khác nhau
+        assert.strictEqual(
+          actualImages.size,
+          expectedImages.size,
+          `Dữ liệu nguồn có ${expectedImages.size} ảnh khác nhau nhưng dist/share/ chỉ sinh ra ${actualImages.size} og:image khác nhau`
+        );
+      }
+
+      console.log(
+        `   Thống kê phân bổ nguồn ảnh (${inspectKeys.length} bài đã đối chiếu, ${actualImages.size} og:image duy nhất): ${JSON.stringify(imageSourceCounts)}`
+      );
       console.log('');
     });
 
-    // TEST 7: Kiểm tra workflow GitHub Actions refresh-share-pages.yml và không sửa firestore.rules
-    await runTest('7. Kiểm tra cấu hình GitHub Actions (.github/workflows/refresh-share-pages.yml) và giữ nguyên bảo mật', () => {
+    // TEST 7: Kiểm tra workflow GitHub Actions refresh-share-pages.yml và biên giới bảo mật Firestore Rules
+    await runTest('7. Kiểm tra cấu hình GitHub Actions (.github/workflows/refresh-share-pages.yml) và biên giới bảo mật Firestore Rules', () => {
       const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/refresh-share-pages.yml'), 'utf8');
       assert.ok(wf.includes('workflow_dispatch'), 'Phải có nút chạy thủ công workflow_dispatch');
       assert.ok(wf.includes('schedule:'), 'Phải có lịch tự động đồng bộ');
       assert.ok(wf.includes('VITE_FIREBASE_PROJECT_ID'), 'Phải truyền VITE_FIREBASE_PROJECT_ID khi build');
       assert.ok(wf.includes('dist/share-manifest.json'), 'Phải kiểm tra dist/share-manifest.json trước khi deploy');
 
-      const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
-      assert.ok(rules.includes('privateStudents') && rules.includes('parentLinks'));
+      const rulesAudit = verifyFirestoreRulesBoundary(ROOT);
+      if (rulesAudit.mode === 'production-root') {
+        console.log('   [Firestore Rules Audit] Chế độ: production-root (đã kiểm tra trực tiếp firestore.rules tại thư mục gốc).');
+      } else {
+        console.log(
+          '   [Firestore Rules Audit] Chế độ: public-repo-test-fixture (kho công khai cố ý không chứa firestore.rules Production; ' +
+            'đã kiểm tra mẫu tests/firestore.rules và biên giới chỉ đọc công khai của src/ogShareBuilder.ts. ' +
+            'Lưu ý: tests/firestore.rules KHÔNG thay thế Firestore Rules Production — rules Production vẫn được quản lý và xác minh ở kho Private / Firebase Console).'
+        );
+      }
     });
 
     // TEST 8: Chống XSS / HTML injection trong tiêu đề & mô tả trang chia sẻ tĩnh
