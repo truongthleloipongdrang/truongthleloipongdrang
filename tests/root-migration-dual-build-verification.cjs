@@ -184,24 +184,44 @@ try {
     assert.ok(robots.includes(`Sitemap: ${ROOT_URL}sitemap.xml`));
   });
 
-  test('2. Bản build THƯ MỤC CŨ (/truongthleloipongdrang/) vẫn hoạt động độc lập, không bị vỡ tài nguyên hay URL', () => {
+  test('2. Bản build THƯ MỤC CŨ (/truongthleloipongdrang/) tách biệt base path tài nguyên với canonical SEO địa chỉ gốc mới', () => {
     const html = fs.readFileSync(path.join(legacyDist, 'index.html'), 'utf8');
-    assert.ok(html.includes('/truongthleloipongdrang/assets/'), 'Bản cũ phải dùng /truongthleloipongdrang/assets/');
-    assert.ok(html.includes(`<link rel="canonical" href="${LEGACY_URL}" />`));
-    assert.strictEqual(getMeta(html, 'property', 'og:url'), LEGACY_URL);
+    // Tài nguyên JS/CSS & favicon/manifest vẫn dùng đúng thư mục con /truongthleloipongdrang/ để không lỗi 404
+    assert.ok(html.includes('/truongthleloipongdrang/assets/'), 'Bản cũ phải giữ base path /truongthleloipongdrang/assets/ cho JS/CSS');
+    assert.ok(html.includes('href="./favicon-96x96.png"'), 'Bản cũ giữ đường dẫn tương đối ./favicon-96x96.png');
+    assert.ok(html.includes('href="./manifest.webmanifest"'), 'Bản cũ giữ đường dẫn tương đối ./manifest.webmanifest');
+
+    // Mọi tín hiệu SEO chính tắc (canonical, og:url, twitter:url, Schema.org WebSite & School) phải thống nhất về ĐỊA CHỈ GỐC MỚI
+    assert.ok(html.includes(`<link rel="canonical" href="${ROOT_URL}" />`), 'Bản cũ bắt buộc trỏ canonical về địa chỉ gốc mới');
+    assert.strictEqual(getMeta(html, 'property', 'og:url'), ROOT_URL, 'Bản cũ bắt buộc trỏ og:url về địa chỉ gốc mới');
+    assert.strictEqual(getMeta(html, 'property', 'og:site_name'), 'Trường Tiểu học Lê Lợi – Xã Pơng Drang');
+    assert.strictEqual(getMeta(html, 'name', 'twitter:url'), ROOT_URL, 'Bản cũ bắt buộc trỏ twitter:url về địa chỉ gốc mới');
     assert.strictEqual(getMeta(html, 'property', 'og:image'), SCHOOL_IMG);
 
+    const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/i);
+    assert.ok(ldMatch, 'Bản cũ phải giữ nguyên Schema.org JSON-LD');
+    const ld = JSON.parse(ldMatch[1]);
+    const ws = ld['@graph'].find((n) => n['@type'] === 'WebSite');
+    const sc = ld['@graph'].find((n) => n['@type'] === 'School');
+    assert.strictEqual(ws.url, ROOT_URL, 'Schema.org WebSite.url của bản cũ phải trỏ về địa chỉ gốc mới');
+    assert.strictEqual(ws.name, 'Trường Tiểu học Lê Lợi – Xã Pơng Drang');
+    assert.strictEqual(sc.url, ROOT_URL, 'Schema.org School.url của bản cũ phải trỏ về địa chỉ gốc mới');
+
+    // Sitemap & robots.txt thống nhất về địa chỉ gốc mới, KHÔNG chặn Google thu thập địa chỉ cũ
     const sitemap = fs.readFileSync(path.join(legacyDist, 'sitemap.xml'), 'utf8');
     const robots = fs.readFileSync(path.join(legacyDist, 'robots.txt'), 'utf8');
-    assert.ok(sitemap.includes(`<loc>${LEGACY_URL}</loc>`));
-    assert.ok(robots.includes(`Sitemap: ${LEGACY_URL}sitemap.xml`));
+    assert.ok(sitemap.includes(`<loc>${ROOT_URL}</loc>`));
+    assert.strictEqual(sitemap.includes('/truongthleloipongdrang/'), false, 'sitemap.xml không được chứa URL địa chỉ cũ');
+    assert.ok(robots.includes('Allow: /'), 'robots.txt không được chặn Google thu thập trong giai đoạn chuyển tiếp');
+    assert.ok(robots.includes(`Sitemap: ${ROOT_URL}sitemap.xml`));
 
+    // share-manifest.json chuẩn hóa baseUrl về địa chỉ gốc mới để mọi liên kết chia sẻ mới ưu tiên địa chỉ gốc
     const manifest = JSON.parse(fs.readFileSync(path.join(legacyDist, 'share-manifest.json'), 'utf8'));
-    assert.strictEqual(manifest.baseUrl, LEGACY_URL);
+    assert.strictEqual(manifest.baseUrl, ROOT_URL);
     assert.ok(manifest.count >= 10);
   });
 
-  test('3. Trang Open Graph từng bài trên bản GỐC và bản CŨ đều có URL, tiêu đề, mô tả, ảnh riêng biệt & mở đúng bài', () => {
+  test('3. Trang Open Graph từng bài trên cả bản GỐC và bản CŨ ánh xạ canonical & og:url về ĐÚNG bài viết tại địa chỉ mới (không trỏ về trang chủ)', () => {
     const rootManifest = JSON.parse(fs.readFileSync(path.join(rootDist, 'share-manifest.json'), 'utf8'));
     assert.strictEqual(rootManifest.baseUrl, ROOT_URL);
     assert.ok(rootManifest.count >= 10);
@@ -211,8 +231,14 @@ try {
     const rootDoc1 = fs.readFileSync(path.join(rootDist, 'share/tai-lieu/doc-1/index.html'), 'utf8');
     const legacyNews1 = fs.readFileSync(path.join(legacyDist, 'share/tin-tuc/news-1/index.html'), 'utf8');
 
-    assert.strictEqual(getMeta(rootNews1, 'property', 'og:url'), `${ROOT_URL}share/tin-tuc/news-1/`);
-    assert.strictEqual(getMeta(legacyNews1, 'property', 'og:url'), `${LEGACY_URL}share/tin-tuc/news-1/`);
+    const expectedNews1Canonical = `${ROOT_URL}share/tin-tuc/news-1/`;
+    assert.strictEqual(getMeta(rootNews1, 'property', 'og:url'), expectedNews1Canonical);
+    assert.ok(rootNews1.includes(`<link rel="canonical" href="${expectedNews1Canonical}" />`));
+    assert.strictEqual(getMeta(legacyNews1, 'property', 'og:url'), expectedNews1Canonical, 'Trang OG từng bài trên bản cũ phải trỏ og:url về đúng bài đó ở địa chỉ gốc mới');
+    assert.ok(legacyNews1.includes(`<link rel="canonical" href="${expectedNews1Canonical}" />`), 'Trang OG từng bài trên bản cũ phải trỏ canonical về đúng bài đó ở địa chỉ gốc mới');
+    assert.strictEqual(getMeta(legacyNews1, 'name', 'twitter:url'), expectedNews1Canonical);
+    assert.notStrictEqual(expectedNews1Canonical, ROOT_URL, 'Không được trỏ canonical bài viết về trang chủ');
+
     assert.notStrictEqual(
       getMeta(rootNews1, 'property', 'og:image'),
       getMeta(rootNews2, 'property', 'og:image'),
@@ -225,6 +251,7 @@ try {
       'Tài liệu không có ảnh phải dùng ảnh thật của nhà trường làm dự phòng'
     );
     assert.ok(rootNews1.includes('../../../?loai=tin-tuc&id=news-1'), 'Link chuyển hướng tương đối hoạt động ở cả gốc và thư mục cũ');
+    assert.ok(legacyNews1.includes('../../../?loai=tin-tuc&id=news-1'), 'Link chuyển hướng tương đối của bản cũ vẫn mở đúng bài viết không 404');
   });
 
   test('4. Kiểm thử 404.html thông minh: bảo toàn đầy đủ đường dẫn cũ, query (?loai&id), hash (#tin-tuc, #tra-cuu), /share/ và chống vòng lặp', () => {
@@ -263,8 +290,16 @@ try {
     );
   });
 
-  test('5. Kiểm thử parseDeepLinkFromLocation & chia sẻ ưu tiên địa chỉ gốc (không chia sẻ /share/ 404)', () => {
-    const shareHelpers = loadTsModule('src/shareHelpers.ts');
+  test('5. Kiểm thử parseDeepLinkFromLocation, liên kết chia sẻ mới ưu tiên địa chỉ gốc & canonical JS runtime không ghi đè về địa chỉ cũ', () => {
+    const shareHelpers = loadTsModule('src/shareHelpers.ts', {
+      window: {
+        location: {
+          origin: 'https://truongthleloipongdrang.github.io',
+          hostname: 'truongthleloipongdrang.github.io',
+          pathname: '/truongthleloipongdrang/',
+        },
+      },
+    });
 
     // Tất cả đường dẫn cũ và mới đều phân giải chính xác cùng ID và chuyên mục
     const oldQuery = shareHelpers.parseDeepLinkFromLocation({
@@ -300,6 +335,13 @@ try {
     });
     assert.deepStrictEqual(rootSharePath, oldQuery);
 
+    // Kể cả khi người dùng đang đứng ở địa chỉ cũ /truongthleloipongdrang/ và chưa kịp tải manifest,
+    // liên kết chia sẻ mới vẫn phải tạo tại địa chỉ gốc chính thức https://truongthleloipongdrang.github.io/
+    assert.strictEqual(
+      shareHelpers.buildArticleShareUrl('activity', 'act-brand-new-before-manifest'),
+      `${ROOT_URL}?loai=hoat-dong&id=act-brand-new-before-manifest`
+    );
+
     // Khi root manifest đã xuất bản: bài có trong manifest dùng /share/..., bài mới chưa có dùng ?loai=...&id=... (không bao giờ 404)
     shareHelpers.setShareManifestEntriesForTesting(
       { 'hoat-dong/act-1': { v: 'a1b2c3d4', path: 'share/hoat-dong/act-1/' } },
@@ -313,6 +355,52 @@ try {
       shareHelpers.buildArticleShareUrl('activity', 'act-brand-new-not-built'),
       `${ROOT_URL}?loai=hoat-dong&id=act-brand-new-not-built`
     );
+
+    // Kiểm tra JavaScript runtime (src/seo.ts): sau khi JS chạy trên bản build cũ, canonical & og:url KHÔNG BAO GIỜ bị ghi đè về địa chỉ cũ
+    const domAttrs = new Map();
+    const mockDocument = {
+      title: '',
+      querySelector(sel) {
+        return {
+          setAttribute(attr, val) {
+            domAttrs.set(`${sel}:${attr}`, val);
+          },
+        };
+      },
+    };
+    const seoMod = loadTsModule('src/seo.ts', {
+      __PUBLIC_SITE_URL__: LEGACY_URL,
+      __CANONICAL_SITE_URL__: LEGACY_URL,
+      document: mockDocument,
+    });
+    seoMod.updatePageSeo('home');
+    assert.strictEqual(domAttrs.get('link[rel="canonical"]:href'), ROOT_URL, 'JS updatePageSeo không được ghi đè canonical về địa chỉ cũ');
+    assert.strictEqual(domAttrs.get('meta[property="og:url"]:content'), ROOT_URL, 'JS updatePageSeo phải giữ og:url ở địa chỉ gốc mới');
+    assert.strictEqual(domAttrs.get('meta[name="twitter:url"]:content'), ROOT_URL, 'JS updatePageSeo phải giữ twitter:url ở địa chỉ gốc mới');
+
+    // Bài viết có URL chia sẻ kèm ?v=... hoặc URL cũ /truongthleloipongdrang/... -> canonical & og:url ánh xạ về đúng bài ở địa chỉ gốc mới (không về trang chủ)
+    seoMod.updateArticleSeo(
+      {
+        title: 'Hoạt động STEM lớp 4',
+        description: 'Học sinh thực hành STEM',
+        url: `${LEGACY_URL}share/hoat-dong/act-1/?v=a1b2c3d4`,
+      },
+      'activities'
+    );
+    assert.strictEqual(domAttrs.get('link[rel="canonical"]:href'), `${ROOT_URL}share/hoat-dong/act-1/`);
+    assert.strictEqual(domAttrs.get('meta[property="og:url"]:content'), `${ROOT_URL}share/hoat-dong/act-1/`);
+    assert.strictEqual(domAttrs.get('meta[name="twitter:url"]:content'), `${ROOT_URL}share/hoat-dong/act-1/`);
+
+    seoMod.updateArticleSeo(
+      {
+        title: 'Tin mới đăng chưa có trang tĩnh',
+        description: 'Mô tả tin mới',
+        url: `${LEGACY_URL}?loai=tin-tuc&id=news-new-123&fbclid=abc`,
+      },
+      'news'
+    );
+    assert.strictEqual(domAttrs.get('link[rel="canonical"]:href'), `${ROOT_URL}?loai=tin-tuc&id=news-new-123`);
+    assert.strictEqual(domAttrs.get('meta[property="og:url"]:content'), `${ROOT_URL}?loai=tin-tuc&id=news-new-123`);
   });
 
   test('6. Bảo mật môi trường: Cả địa chỉ gốc lẫn cũ trên github.io chỉ dùng Firebase Auth; Google AI Studio Preview vẫn giữ mật khẩu xem trước', () => {

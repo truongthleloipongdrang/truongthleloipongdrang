@@ -731,6 +731,10 @@ async function main() {
 
         const expectedShareUrl = `${normalizedBaseUrl}${entry.path}`;
         assert.strictEqual(ogUrl, expectedShareUrl, `[${key}] og:url phải khớp chính xác trang chia sẻ tĩnh`);
+        assert.ok(
+          rawHtml.includes(`<link rel="canonical" href="${expectedShareUrl}" />`),
+          `[${key}] canonical phải khớp chính xác bài viết ${expectedShareUrl} (không trỏ về trang chủ hay địa chỉ cũ)`
+        );
         assert.strictEqual(uniqueUrls.has(ogUrl), false, `[${key}] og:url bị trùng lặp: ${ogUrl}`);
         uniqueUrls.add(ogUrl);
 
