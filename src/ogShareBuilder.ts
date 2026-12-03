@@ -25,8 +25,10 @@ import {
 export const SCHOOL_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang';
 export const SCHOOL_SHORT_NAME = 'Trường Tiểu học Lê Lợi';
 export const SCHOOL_FULL_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk';
-export const SCHOOL_GITHUB_PAGES_BASE_URL =
+export const SCHOOL_ROOT_BASE_URL = 'https://truongthleloipongdrang.github.io/';
+export const SCHOOL_LEGACY_SUBPATH_BASE_URL =
   'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
+export const SCHOOL_GITHUB_PAGES_BASE_URL = SCHOOL_ROOT_BASE_URL;
 
 export type StaticShareSlug =
   | 'tin-tuc'
@@ -55,6 +57,21 @@ export interface StaticSharePageRecord {
   appTargetRelativeUrl: string; // e.g. "../../../?loai=tin-tuc&id=news-1"
 }
 
+export interface FirestoreSourceFetchStatus {
+  source: string;
+  status: 'ok' | 'empty' | 'error';
+  count: number;
+  error?: string;
+}
+
+export interface FirestoreFetchDiagnostics {
+  attempted: boolean;
+  projectId?: string;
+  complete: boolean;
+  succeededSources: FirestoreSourceFetchStatus[];
+  failedSources: FirestoreSourceFetchStatus[];
+}
+
 export interface ShareManifestEntry {
   v: string;
   path: string;
@@ -65,6 +82,9 @@ export interface ShareManifestPayload {
   version: 1;
   generatedAt: string;
   source: 'firestore' | 'local-fallback' | 'merged';
+  firestoreStatus: 'verified-complete' | 'partial-error' | 'skipped-local';
+  verifiedSources: string[];
+  failedSources: string[];
   baseUrl: string;
   count: number;
   entries: Record<string, ShareManifestEntry>;
@@ -568,11 +588,12 @@ export function renderSharePageHtml(record: StaticSharePageRecord): string {
 }
 
 /**
- * Tạo trang 404.html thông minh cho GitHub Pages:
- * Nếu người dùng bấm vào một liên kết /share/<slug>/<id>/ mới đăng trước khi GitHub Actions chạy lại,
- * trình duyệt tự chuyển hướng về đúng bài viết (?loai=<slug>&id=<id>) thay vì hiện lỗi 404.
+ * Tạo trang 404.html thông minh cho GitHub Pages (hỗ trợ cả địa chỉ gốc '/' lẫn thư mục cũ '/truongthleloipongdrang/'):
+ * - Chuyển hướng an toàn liên kết /share/<slug>/<id>/ mới đăng (chưa kịp build) về đúng bài viết (?loai=<slug>&id=<id>).
+ * - Duy trì nguyên vẹn query string (?loai=...&id=...), hash (#tin-tuc, #hoat-dong, #thu-vien-anh, #tra-cuu) và đường dẫn cũ /truongthleloipongdrang/...
+ * - Có khóa chống vòng lặp chuyển hướng tuyệt đối.
  */
-export function renderGitHubPages404Html(basePath = '/truongthleloipongdrang/'): string {
+export function renderGitHubPages404Html(basePath = '/'): string {
   const normalizedBasePath = basePath.startsWith('/')
     ? basePath.endsWith('/')
       ? basePath
@@ -586,21 +607,75 @@ export function renderGitHubPages404Html(basePath = '/truongthleloipongdrang/'):
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Đang mở bài viết | ${escapeHtmlText(SCHOOL_SITE_NAME)}</title>
     <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="${normalizedBasePath}favicon.svg" sizes="any" />
   </head>
   <body style="font-family:system-ui,sans-serif;background:#f0fdf4;color:#065f46;padding:32px;text-align:center;">
     <p>Đang chuyển tới nội dung bài viết trên Cổng thông tin ${escapeHtmlText(SCHOOL_SITE_NAME)}...</p>
+    <p><a href="${normalizedBasePath}" style="color:#047857;font-weight:700;">Bấm vào đây nếu trình duyệt không tự chuyển hướng</a></p>
     <script>
       (function () {
         var basePath = ${JSON.stringify(normalizedBasePath)};
-        var pathname = window.location.pathname || '';
-        var m = pathname.match(/\\/share\\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\\/([^/?#]+)\\/?$/i);
-        if (m && m[1] && m[2]) {
-          var slug = encodeURIComponent(m[1].toLowerCase());
-          var id = encodeURIComponent(decodeURIComponent(m[2]));
-          window.location.replace(basePath + '?loai=' + slug + '&id=' + id);
+        var pathname = window.location.pathname || '/';
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+
+        function safeRedirect(target) {
+          var current = pathname + search + hash;
+          if (!target || target === current) return;
+          try {
+            window.location.replace(target);
+          } catch (e) {
+            window.location.href = target;
+          }
+        }
+
+        // 1. Liên kết trang Open Graph tĩnh (/share/<slug>/<id>/ hoặc /truongthleloipongdrang/share/<slug>/<id>/)
+        var shareMatch = pathname.match(/(?:^|\\/)share\\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\\/([^/?#]+)\\/?$/i);
+        if (shareMatch && shareMatch[1] && shareMatch[2]) {
+          var slug = encodeURIComponent(shareMatch[1].toLowerCase());
+          var rawId = shareMatch[2];
+          try { rawId = decodeURIComponent(rawId); } catch (e) {}
+          var id = encodeURIComponent(rawId);
+          var extraParams = '';
+          if (search && search.length > 1) {
+            try {
+              var sp = new URLSearchParams(search);
+              sp.delete('loai');
+              sp.delete('id');
+              var rest = sp.toString();
+              if (rest) extraParams = '&' + rest;
+            } catch (e) {}
+          }
+          safeRedirect(basePath + '?loai=' + slug + '&id=' + id + extraParams + hash);
           return;
         }
-        window.location.replace(basePath);
+
+        // 2. Đường dẫn thư mục cũ /truongthleloipongdrang/... rơi vào 404 tại trang gốc '/'
+        if (basePath === '/' && /^\\/truongthleloipongdrang(?:\\/|$)/i.test(pathname)) {
+          var stripped = pathname.replace(/^\\/truongthleloipongdrang/i, '') || '/';
+          var sectionFromLegacy = stripped.replace(/^\\/+|\\/+$/g, '').toLowerCase();
+          var allowedSections = ['trang-chu','gioi-thieu','ban-giam-hieu','doi-ngu','tin-tuc','hoat-dong','tuyen-sinh','tra-cuu','tai-lieu','thu-vien-anh','lien-he','tim-kiem'];
+          if (sectionFromLegacy && allowedSections.indexOf(sectionFromLegacy) !== -1 && !hash) {
+            safeRedirect('/' + search + '#' + sectionFromLegacy);
+            return;
+          }
+          safeRedirect('/' + search + hash);
+          return;
+        }
+
+        // 3. Đường dẫn chuyên mục trực tiếp không có dấu # (ví dụ /tin-tuc, /hoat-dong, /tra-cuu)
+        var relPath = pathname.indexOf(basePath) === 0 ? pathname.slice(basePath.length) : pathname.replace(/^\\/+/, '');
+        var cleanSeg = relPath.replace(/^\\/+|\\/+$/g, '').toLowerCase();
+        var knownSections = ['trang-chu','gioi-thieu','ban-giam-hieu','doi-ngu','tin-tuc','hoat-dong','tuyen-sinh','tra-cuu','tai-lieu','thu-vien-anh','lien-he','tim-kiem'];
+        if (cleanSeg && knownSections.indexOf(cleanSeg) !== -1 && !hash) {
+          safeRedirect(basePath + search + '#' + cleanSeg);
+          return;
+        }
+
+        // 4. Dự phòng an toàn: về đúng basePath kèm nguyên query & hash (tránh mất ?loai=...&id=...)
+        if (pathname !== basePath) {
+          safeRedirect(basePath + search + hash);
+        }
       })();
     </script>
   </body>
@@ -654,12 +729,13 @@ function fromFsDoc(doc: any): Record<string, any> {
 async function fetchJsonWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 15000
+  timeoutMs = 15000,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchImpl(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -667,7 +743,8 @@ async function fetchJsonWithTimeout(
 
 async function queryPublishedPublicCollection(
   projectId: string,
-  collectionName: 'newsItems' | 'activityItems' | 'galleryItems' | 'documentItems'
+  collectionName: 'newsItems' | 'activityItems' | 'galleryItems' | 'documentItems',
+  fetchImpl: typeof fetch = fetch
 ): Promise<Record<string, any>[]> {
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
@@ -698,18 +775,25 @@ async function queryPublishedPublicCollection(
       };
     }
 
-    const res = await fetchJsonWithTimeout(queryUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ structuredQuery }),
-    });
+    const res = await fetchJsonWithTimeout(
+      queryUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
+      },
+      15000,
+      fetchImpl
+    );
 
     if (!res.ok) {
       throw new Error(`Firestore ${collectionName} HTTP ${res.status}`);
     }
 
     const rows = (await res.json()) as any[];
-    if (!Array.isArray(rows)) break;
+    if (!Array.isArray(rows)) {
+      throw new Error(`Firestore ${collectionName} phản hồi định dạng không hợp lệ`);
+    }
     const pageDocs = rows.filter((r) => r && r.document);
     for (const row of pageDocs) {
       collected.push(fromFsDoc(row.document));
@@ -724,52 +808,148 @@ async function queryPublishedPublicCollection(
   return collected;
 }
 
-export async function fetchPublicFirestoreDataForOgBuild(
-  projectId: string
-): Promise<PublicShareDataSources | null> {
+export async function fetchPublicFirestoreDataWithDiagnostics(
+  projectId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<{
+  sources: PublicShareDataSources | null;
+  diagnostics: FirestoreFetchDiagnostics;
+}> {
   const cleanProjectId = String(projectId || '').trim();
-  if (!cleanProjectId) return null;
+  if (!cleanProjectId) {
+    return {
+      sources: null,
+      diagnostics: {
+        attempted: false,
+        complete: false,
+        succeededSources: [],
+        failedSources: [
+          {
+            source: 'firebase:config',
+            status: 'error',
+            count: 0,
+            error: 'Thiếu VITE_FIREBASE_PROJECT_ID',
+          },
+        ],
+      },
+    };
+  }
 
   const docBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     cleanProjectId
   )}/databases/(default)/documents`;
 
+  const succeededSources: FirestoreSourceFetchStatus[] = [];
+  const failedSources: FirestoreSourceFetchStatus[] = [];
+
   // 1. Đọc CHỈ tài liệu công khai siteData/publicContent (tuyệt đối không đọc privateStudents)
   let publicContent: Partial<SiteContent> = {};
-  let hasRemoteAny = false;
+  let hasRemotePublicContent = false;
 
   try {
-    const res = await fetchJsonWithTimeout(`${docBase}/siteData/publicContent`, {
-      method: 'GET',
-    });
-    if (res.ok) {
+    const res = await fetchJsonWithTimeout(
+      `${docBase}/siteData/publicContent`,
+      { method: 'GET' },
+      15000,
+      fetchImpl
+    );
+    if (res.status === 404) {
+      // Tài liệu thực sự chưa tồn tại trên Firestore (khác với lỗi mạng/500/403)
+      succeededSources.push({
+        source: 'firestore:siteData/publicContent',
+        status: 'empty',
+        count: 0,
+      });
+    } else if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    } else {
       const json = (await res.json()) as any;
-      const parsed = JSON.parse(json?.fields?.payload?.stringValue || '{}');
-      if (parsed && typeof parsed === 'object') {
-        // Loại bỏ trường students ngay lập tức như lớp bảo vệ kép
+      const rawPayload = json?.fields?.payload?.stringValue;
+      if (!rawPayload) {
+        succeededSources.push({
+          source: 'firestore:siteData/publicContent',
+          status: 'empty',
+          count: 0,
+        });
+      } else {
+        const parsed = JSON.parse(rawPayload);
+        if (!parsed || typeof parsed !== 'object') {
+          throw new Error('Payload siteData/publicContent không phải JSON object hợp lệ');
+        }
+        // Lớp bảo vệ kép: loại bỏ hoàn toàn trường students
         const { students: _omitStudents, ...safePublic } = parsed;
         void _omitStudents;
         publicContent = safePublic;
-        hasRemoteAny = true;
+        hasRemotePublicContent = true;
+        succeededSources.push({
+          source: 'firestore:siteData/publicContent',
+          status: 'ok',
+          count: 1,
+        });
       }
     }
   } catch (err) {
-    console.warn('[OG Share Builder] Không đọc được siteData/publicContent:', (err as Error)?.message || err);
+    failedSources.push({
+      source: 'firestore:siteData/publicContent',
+      status: 'error',
+      count: 0,
+      error: (err as Error)?.message || String(err),
+    });
   }
 
-  // 2. Đọc 4 collection bài đăng công khai (status == 'published')
-  const [newsRaw, actRaw, galRaw, docRaw] = await Promise.all([
-    queryPublishedPublicCollection(cleanProjectId, 'newsItems').catch(() => []),
-    queryPublishedPublicCollection(cleanProjectId, 'activityItems').catch(() => []),
-    queryPublishedPublicCollection(cleanProjectId, 'galleryItems').catch(() => []),
-    queryPublishedPublicCollection(cleanProjectId, 'documentItems').catch(() => []),
-  ]);
+  // 2. Đọc 4 collection bài đăng công khai (status == 'published') — KHÔNG âm thầm biến lỗi thành mảng rỗng
+  const collectionNames = [
+    'newsItems',
+    'activityItems',
+    'galleryItems',
+    'documentItems',
+  ] as const;
 
-  if (newsRaw.length || actRaw.length || galRaw.length || docRaw.length) {
-    hasRemoteAny = true;
+  const collectionResults = await Promise.all(
+    collectionNames.map(async (col) => {
+      try {
+        const docs = await queryPublishedPublicCollection(cleanProjectId, col, fetchImpl);
+        succeededSources.push({
+          source: `firestore:${col}`,
+          status: docs.length > 0 ? 'ok' : 'empty',
+          count: docs.length,
+        });
+        return { col, ok: true as const, docs };
+      } catch (err) {
+        failedSources.push({
+          source: `firestore:${col}`,
+          status: 'error',
+          count: 0,
+          error: (err as Error)?.message || String(err),
+        });
+        return { col, ok: false as const, docs: [] as Record<string, any>[] };
+      }
+    })
+  );
+
+  const diagnostics: FirestoreFetchDiagnostics = {
+    attempted: true,
+    projectId: cleanProjectId,
+    complete: failedSources.length === 0,
+    succeededSources,
+    failedSources,
+  };
+
+  const newsRaw = collectionResults.find((r) => r.col === 'newsItems')?.docs || [];
+  const actRaw = collectionResults.find((r) => r.col === 'activityItems')?.docs || [];
+  const galRaw = collectionResults.find((r) => r.col === 'galleryItems')?.docs || [];
+  const docRaw = collectionResults.find((r) => r.col === 'documentItems')?.docs || [];
+
+  const hasRemoteAny =
+    hasRemotePublicContent ||
+    newsRaw.length > 0 ||
+    actRaw.length > 0 ||
+    galRaw.length > 0 ||
+    docRaw.length > 0;
+
+  if (!diagnostics.complete && !hasRemoteAny) {
+    return { sources: null, diagnostics };
   }
-
-  if (!hasRemoteAny) return null;
 
   const granularNews: NewsItem[] = newsRaw.map((d) => ({
     id: String(d.id || ''),
@@ -862,13 +1042,30 @@ export async function fetchPublicFirestoreDataForOgBuild(
   }));
 
   return {
-    baseContent: publicContent,
-    granularNews,
-    granularActivities,
-    granularGalleryPhotos,
-    granularGalleryAlbums,
-    granularDocuments,
+    sources: {
+      baseContent: publicContent,
+      granularNews,
+      granularActivities,
+      granularGalleryPhotos,
+      granularGalleryAlbums,
+      granularDocuments,
+    },
+    diagnostics,
   };
+}
+
+export async function fetchPublicFirestoreDataForOgBuild(
+  projectId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<PublicShareDataSources | null> {
+  const { sources, diagnostics } = await fetchPublicFirestoreDataWithDiagnostics(
+    projectId,
+    fetchImpl
+  );
+  if (!diagnostics.complete) {
+    return null;
+  }
+  return sources;
 }
 
 /* ============================================================================
@@ -882,11 +1079,20 @@ export interface GenerateStaticSharePagesOptions {
   basePath?: string;
   firebaseProjectId?: string;
   skipRemoteFirestore?: boolean;
+  /**
+   * Bắt buộc xác minh đầy đủ toàn bộ nguồn Firestore công khai (dùng cho Production GitHub Pages).
+   * Nếu Firebase mất kết nối hoặc bất kỳ collection nào truy vấn lỗi -> ném Error rõ ràng
+   * và TUYỆT ĐỐI KHÔNG ghi đè dist/share hoặc dist/share-manifest.json.
+   */
+  requireCompleteRemoteFirestore?: boolean;
   explicitSources?: PublicShareDataSources;
+  customFetch?: typeof fetch;
 }
 
 export interface GenerateStaticSharePagesResult {
   source: ShareManifestPayload['source'];
+  firestoreStatus: ShareManifestPayload['firestoreStatus'];
+  diagnostics: FirestoreFetchDiagnostics;
   count: number;
   manifestPath: string;
   records: StaticSharePageRecord[];
@@ -898,11 +1104,13 @@ export async function generateStaticSharePagesToDist(
   const {
     distDir,
     publicContentJsonPath,
-    baseUrl = SCHOOL_GITHUB_PAGES_BASE_URL,
-    basePath = '/truongthleloipongdrang/',
+    baseUrl = SCHOOL_ROOT_BASE_URL,
+    basePath = '/',
     firebaseProjectId,
     skipRemoteFirestore = false,
+    requireCompleteRemoteFirestore = false,
     explicitSources,
+    customFetch = fetch,
   } = options;
 
   let localBaseContent: Partial<SiteContent> = {};
@@ -923,41 +1131,107 @@ export async function generateStaticSharePagesToDist(
   let sourceKind: ShareManifestPayload['source'] = explicitSources
     ? 'merged'
     : 'local-fallback';
+  let firestoreStatus: ShareManifestPayload['firestoreStatus'] = 'skipped-local';
+  let diagnostics: FirestoreFetchDiagnostics = {
+    attempted: false,
+    complete: false,
+    succeededSources: [],
+    failedSources: [],
+  };
 
-  if (!explicitSources && !skipRemoteFirestore && firebaseProjectId) {
-    const remoteSources = await fetchPublicFirestoreDataForOgBuild(firebaseProjectId);
-    if (remoteSources) {
-      // Nếu Firebase Production có dữ liệu thật: dùng đúng dữ liệu công khai trên Production,
-      // chỉ bổ sung những mảng chưa tồn tại trên remote bằng local fallback.
-      const mergedBase: Partial<SiteContent> = {
-        ...localBaseContent,
-        ...remoteSources.baseContent,
-        news: Array.isArray(remoteSources.baseContent.news)
-          ? remoteSources.baseContent.news
-          : localBaseContent.news || [],
-        activities: Array.isArray(remoteSources.baseContent.activities)
-          ? remoteSources.baseContent.activities
-          : localBaseContent.activities || [],
-        gallery: Array.isArray(remoteSources.baseContent.gallery)
-          ? remoteSources.baseContent.gallery
-          : localBaseContent.gallery || [],
-        galleryAlbums: Array.isArray(remoteSources.baseContent.galleryAlbums)
-          ? remoteSources.baseContent.galleryAlbums
-          : localBaseContent.galleryAlbums || [],
-        documents: Array.isArray(remoteSources.baseContent.documents)
-          ? remoteSources.baseContent.documents
-          : localBaseContent.documents || [],
-        students: [],
-      };
-      finalSources = {
-        ...remoteSources,
-        baseContent: mergedBase,
-      };
-      sourceKind = 'firestore';
+  if (!explicitSources && !skipRemoteFirestore) {
+    if (!firebaseProjectId) {
+      if (requireCompleteRemoteFirestore) {
+        throw new Error(
+          '[OG Share Builder] Thiếu VITE_FIREBASE_PROJECT_ID trong bản build Production yêu cầu xác minh Firestore. Hủy tạo Open Graph để tránh ghi đè bằng dữ liệu cục bộ.'
+        );
+      }
+    } else {
+      const remoteResult = await fetchPublicFirestoreDataWithDiagnostics(
+        firebaseProjectId,
+        customFetch
+      );
+      diagnostics = remoteResult.diagnostics;
+
+      if (!diagnostics.complete) {
+        const failedSummary = diagnostics.failedSources
+          .map((f) => `${f.source} (${f.error || 'unknown error'})`)
+          .join('; ');
+        firestoreStatus = 'partial-error';
+
+        if (requireCompleteRemoteFirestore) {
+          throw new Error(
+            `[OG Share Builder] Truy vấn Firebase Firestore thất bại/không đầy đủ — KHÔNG ghi đè trang Open Graph hiện có. Nguồn lỗi: ${failedSummary}`
+          );
+        }
+
+        console.warn(
+          `[OG Share Builder] Cảnh báo: truy vấn Firestore không đầy đủ (${failedSummary}). Chuyển về local-fallback trong môi trường cục bộ.`
+        );
+      } else if (remoteResult.sources) {
+        firestoreStatus = 'verified-complete';
+        const remoteBase = remoteResult.sources.baseContent || {};
+        const usedLocalFallbackArray =
+          !Array.isArray(remoteBase.news) ||
+          !Array.isArray(remoteBase.activities) ||
+          !Array.isArray(remoteBase.gallery) ||
+          !Array.isArray(remoteBase.galleryAlbums) ||
+          !Array.isArray(remoteBase.documents);
+
+        const hasGranularData =
+          (remoteResult.sources.granularNews?.length || 0) > 0 ||
+          (remoteResult.sources.granularActivities?.length || 0) > 0 ||
+          (remoteResult.sources.granularGalleryPhotos?.length || 0) > 0 ||
+          (remoteResult.sources.granularGalleryAlbums?.length || 0) > 0 ||
+          (remoteResult.sources.granularDocuments?.length || 0) > 0;
+
+        // Nếu Firestore hoàn chỉnh: dùng đúng dữ liệu công khai trên Firestore (không tự động trộn bài mẫu cục bộ nếu Firestore đã có dữ liệu thật)
+        const mergedBase: Partial<SiteContent> = {
+          ...remoteBase,
+          news: Array.isArray(remoteBase.news)
+            ? remoteBase.news
+            : hasGranularData
+              ? []
+              : localBaseContent.news || [],
+          activities: Array.isArray(remoteBase.activities)
+            ? remoteBase.activities
+            : hasGranularData
+              ? []
+              : localBaseContent.activities || [],
+          gallery: Array.isArray(remoteBase.gallery)
+            ? remoteBase.gallery
+            : hasGranularData
+              ? []
+              : localBaseContent.gallery || [],
+          galleryAlbums: Array.isArray(remoteBase.galleryAlbums)
+            ? remoteBase.galleryAlbums
+            : hasGranularData
+              ? []
+              : localBaseContent.galleryAlbums || [],
+          documents: Array.isArray(remoteBase.documents)
+            ? remoteBase.documents
+            : hasGranularData
+              ? []
+              : localBaseContent.documents || [],
+          students: [],
+        };
+
+        finalSources = {
+          ...remoteResult.sources,
+          baseContent: mergedBase,
+        };
+        sourceKind = !hasGranularData && usedLocalFallbackArray ? 'merged' : 'firestore';
+      }
     }
   }
 
   const records = collectPublicShareRecords(finalSources, baseUrl);
+  if (requireCompleteRemoteFirestore && records.length === 0) {
+    throw new Error(
+      '[OG Share Builder] Không thu thập được bài viết công khai nào từ Firestore. Dừng xuất bản để tránh ghi đè trang Open Graph đang hoạt động.'
+    );
+  }
+
   const shareRoot = path.join(distDir, 'share');
   fs.rmSync(shareRoot, { recursive: true, force: true });
   fs.mkdirSync(shareRoot, { recursive: true });
@@ -979,6 +1253,13 @@ export async function generateStaticSharePagesToDist(
     version: 1,
     generatedAt: new Date().toISOString(),
     source: sourceKind,
+    firestoreStatus,
+    verifiedSources: diagnostics.succeededSources.map(
+      (s) => `${s.source}:${s.status}(${s.count})`
+    ),
+    failedSources: diagnostics.failedSources.map(
+      (f) => `${f.source}:${f.error || 'error'}`
+    ),
     baseUrl: normalizeBaseUrlWithSlash(baseUrl),
     count: records.length,
     entries,
@@ -993,6 +1274,8 @@ export async function generateStaticSharePagesToDist(
 
   return {
     source: sourceKind,
+    firestoreStatus,
+    diagnostics,
     count: records.length,
     manifestPath,
     records,

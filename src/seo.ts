@@ -1,7 +1,13 @@
 import { NavSection } from './types';
 import { DEFAULT_SCHOOL_OG_IMAGE } from './shareImageHelpers';
 
-const CANONICAL_BASE_URL = 'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
+const DEFAULT_ROOT_CANONICAL_URL = 'https://truongthleloipongdrang.github.io/';
+const CANONICAL_BASE_URL =
+  typeof __CANONICAL_SITE_URL__ !== 'undefined' && __CANONICAL_SITE_URL__
+    ? __CANONICAL_SITE_URL__
+    : typeof __PUBLIC_SITE_URL__ !== 'undefined' && __PUBLIC_SITE_URL__
+      ? __PUBLIC_SITE_URL__
+      : DEFAULT_ROOT_CANONICAL_URL;
 const SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang';
 const SHORT_SITE_NAME = 'Trường Tiểu học Lê Lợi';
 
