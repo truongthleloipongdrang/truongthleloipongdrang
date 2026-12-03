@@ -75,7 +75,6 @@ jobs:
       - name: Build ban website CHINH THUC duy nhat tai DIA CHI GOC (https://truongthleloipongdrang.github.io/)
         run: npm run build
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VITE_DEPLOY_TARGET: github-pages-root
           VITE_BASE_PATH: /
           VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/
@@ -316,7 +315,6 @@ jobs:
           NODE
           rm -rf dist-legacy-check
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VITE_DEPLOY_TARGET: github-pages-legacy
           VITE_BASE_PATH: /truongthleloipongdrang/
           VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/
