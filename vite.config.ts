@@ -66,12 +66,21 @@ function leLoiStaticOgSharePlugin(options: {
     transformIndexHtml(html) {
       let transformed = html;
 
-      // Thay toàn bộ URL gốc mặc định trong index.html sang đúng địa chỉ đích của bản build (gốc '/' hoặc thư mục cũ '/truongthleloipongdrang/')
-      if (normalizedBaseUrl !== SCHOOL_ROOT_BASE_URL) {
-        transformed = transformed.split(SCHOOL_ROOT_BASE_URL).join(normalizedBaseUrl);
+      // Tách biệt hoàn toàn basePath tài nguyên và địa chỉ chính tắc SEO (canonicalUrl):
+      // - KHÔNG ghi đè canonical, og:url, twitter:url hay Schema.org WebSite/School về địa chỉ cũ /truongthleloipongdrang/.
+      // - Chỉ thay thế URL gốc trong index.html nếu có cấu hình tường minh một tên miền canonical khác SCHOOL_ROOT_BASE_URL.
+      if (normalizedCanonicalUrl !== SCHOOL_ROOT_BASE_URL) {
+        transformed = transformed.split(SCHOOL_ROOT_BASE_URL).join(normalizedCanonicalUrl);
       }
 
+      // Bảo đảm thẻ canonical luôn khớp chính xác địa chỉ chính tắc duy nhất
+      transformed = transformed.replace(
+        /<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/i,
+        `<link rel="canonical" href="${normalizedCanonicalUrl}" />`
+      );
+
       // Với bản build địa chỉ gốc GitHub Pages ('/'), chuẩn hóa toàn bộ đường dẫn favicon & manifest sang đường dẫn gốc tuyệt đối '/'
+      // (Bản build thư mục cũ '/truongthleloipongdrang/' giữ nguyên './favicon*' và './manifest.webmanifest' để nạp tài nguyên đúng thư mục con)
       if (options.isGithubPages && options.basePath === '/') {
         transformed = transformed
           .replace(/href="\.\/favicon\.svg"/g, 'href="/favicon.svg"')
@@ -79,14 +88,6 @@ function leLoiStaticOgSharePlugin(options: {
           .replace(/href="\.\/favicon-192x192\.png"/g, 'href="/favicon-192x192.png"')
           .replace(/href="\.\/apple-touch-icon\.png"/g, 'href="/apple-touch-icon.png"')
           .replace(/href="\.\/manifest\.webmanifest"/g, 'href="/manifest.webmanifest"');
-      }
-
-      // Cho phép cấu hình riêng canonical URL (ví dụ giai đoạn chuyển tiếp khi chuẩn hóa canonical từ địa chỉ cũ về địa chỉ gốc)
-      if (normalizedCanonicalUrl !== normalizedBaseUrl) {
-        transformed = transformed.replace(
-          /<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/i,
-          `<link rel="canonical" href="${normalizedCanonicalUrl}" />`
-        );
       }
 
       return transformed;
@@ -138,17 +139,19 @@ function leLoiStaticOgSharePlugin(options: {
       }
 
       try {
+        // Trang chia sẻ Open Graph từng bài luôn ánh xạ canonical & og:url về đúng bài viết tại địa chỉ chính tắc mới,
+        // đồng thời vẫn giữ basePath thực tế ('/' hoặc '/truongthleloipongdrang/') cho 404.html & liên kết tương đối.
         const result = await generateStaticSharePagesToDist({
           distDir,
           publicContentJsonPath,
-          baseUrl: normalizedBaseUrl,
+          baseUrl: normalizedCanonicalUrl,
           basePath: options.basePath,
           firebaseProjectId: firebaseProjectId || undefined,
           skipRemoteFirestore,
           requireCompleteRemoteFirestore,
         });
 
-        // Đồng bộ sitemap.xml và robots.txt đúng với địa chỉ triển khai đích (chỉ chứa trang công khai, không có dữ liệu riêng tư/bản nháp)
+        // Sitemap và robots.txt luôn chuẩn hóa về địa chỉ chính tắc mới (Allow: / để Google tiếp tục thu thập địa chỉ cũ đọc canonical trong giai đoạn chuyển tiếp)
         fs.writeFileSync(
           path.join(distDir, 'sitemap.xml'),
           buildTargetSitemapXml(normalizedCanonicalUrl),
@@ -156,7 +159,7 @@ function leLoiStaticOgSharePlugin(options: {
         );
         fs.writeFileSync(
           path.join(distDir, 'robots.txt'),
-          buildTargetRobotsTxt(normalizedBaseUrl),
+          buildTargetRobotsTxt(normalizedCanonicalUrl),
           'utf8'
         );
 
@@ -195,7 +198,7 @@ function leLoiStaticOgSharePlugin(options: {
         }
 
         console.log(
-          `[OG Share Builder] Đã tạo ${result.count} trang chia sẻ Open Graph riêng (nguồn: ${result.source}, trạng thái Firestore: ${result.firestoreStatus}, đích: ${normalizedBaseUrl})`
+          `[OG Share Builder] Đã tạo ${result.count} trang chia sẻ Open Graph riêng (nguồn: ${result.source}, trạng thái Firestore: ${result.firestoreStatus}, đích triển khai: ${normalizedBaseUrl}, canonical SEO: ${normalizedCanonicalUrl})`
         );
       } catch (err) {
         const message = (err as Error)?.message || String(err);
@@ -259,8 +262,10 @@ export default defineConfig(({ command, mode }) => {
   const resolvedSiteUrl = normalizeSiteUrl(
     process.env.VITE_PUBLIC_SITE_URL || defaultSiteUrl
   );
+  // Tách biệt hoàn toàn địa chỉ triển khai (resolvedSiteUrl/basePath) và địa chỉ chính tắc SEO (resolvedCanonicalUrl):
+  // Mặc định luôn chuẩn hóa canonical về địa chỉ gốc chính thức https://truongthleloipongdrang.github.io/ cho cả 2 bản build.
   const resolvedCanonicalUrl = normalizeSiteUrl(
-    process.env.VITE_CANONICAL_SITE_URL || resolvedSiteUrl
+    process.env.VITE_CANONICAL_SITE_URL || SCHOOL_ROOT_BASE_URL
   );
   const resolvedOutDir = (process.env.VITE_OUT_DIR || 'dist').trim() || 'dist';
 

@@ -67,6 +67,7 @@ jobs:
           VITE_DEPLOY_TARGET: github-pages-legacy
           VITE_BASE_PATH: /truongthleloipongdrang/
           VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/
+          VITE_CANONICAL_SITE_URL: https://truongthleloipongdrang.github.io/
           REQUIRE_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' && 'true' || 'false' }}
           SKIP_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID == '' && 'true' || 'false' }}
           VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
@@ -99,7 +100,7 @@ jobs:
           node - <<'NODE'
             const fs = require("fs");
             const path = require("path");
-            const LEGACY_URL = "https://truongthleloipongdrang.github.io/truongthleloipongdrang/";
+            const ROOT_CANONICAL_URL = "https://truongthleloipongdrang.github.io/";
 
             for (const forbidden of [
               "dist/admissions.json",
@@ -158,22 +159,32 @@ jobs:
             }
             walk("dist");
 
-            const sitemap = fs.readFileSync("dist/sitemap.xml", "utf8");
-            const robots = fs.readFileSync("dist/robots.txt", "utf8");
-            if (!sitemap.includes(`<loc>${LEGACY_URL}</loc>`)) {
-              console.error("dist/sitemap.xml khong khop dia chi cu!");
+            const html = fs.readFileSync("dist/index.html", "utf8");
+            if (!html.includes("/truongthleloipongdrang/assets/")) {
+              console.error("dist/index.html khong dung base path /truongthleloipongdrang/assets/!");
               process.exit(1);
             }
-            if (!robots.includes(`Sitemap: ${LEGACY_URL}sitemap.xml`)) {
-              console.error("dist/robots.txt khong khop Sitemap dia chi cu!");
+            if (!html.includes(`<link rel="canonical" href="${ROOT_CANONICAL_URL}"`) || !html.includes(`property="og:url" content="${ROOT_CANONICAL_URL}"`)) {
+              console.error("dist/index.html thieu canonical/og:url tro ve dia chi goc chinh thuc!");
+              process.exit(1);
+            }
+
+            const sitemap = fs.readFileSync("dist/sitemap.xml", "utf8");
+            const robots = fs.readFileSync("dist/robots.txt", "utf8");
+            if (!sitemap.includes(`<loc>${ROOT_CANONICAL_URL}</loc>`) || sitemap.includes("/truongthleloipongdrang/")) {
+              console.error("dist/sitemap.xml khong khop dia chi goc chinh thuc!");
+              process.exit(1);
+            }
+            if (!robots.includes("Allow: /") || !robots.includes(`Sitemap: ${ROOT_CANONICAL_URL}sitemap.xml`)) {
+              console.error("dist/robots.txt khong khop Allow: / va Sitemap dia chi goc!");
               process.exit(1);
             }
 
             const m = JSON.parse(fs.readFileSync("./dist/share-manifest.json", "utf8"));
             console.log("Nguon du lieu Open Graph:", m.source, "| Trang thai Firestore:", m.firestoreStatus);
             console.log("Tong so trang chia se OG rieng da tao:", m.count);
-            if (!m.count || m.count < 1 || m.baseUrl !== LEGACY_URL) {
-              console.error("dist/share-manifest.json khong hop le!");
+            if (!m.count || m.count < 1 || m.baseUrl !== ROOT_CANONICAL_URL) {
+              console.error("dist/share-manifest.json khong hop le (baseUrl phai la dia chi goc)!");
               process.exit(1);
             }
             if (Array.isArray(m.failedSources) && m.failedSources.length > 0) {

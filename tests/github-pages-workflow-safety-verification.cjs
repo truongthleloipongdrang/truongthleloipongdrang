@@ -99,10 +99,13 @@ test('8. Kiểm tra main.yml chuẩn hóa build địa chỉ cũ, KHÔNG ghi đ�
   const { execFileSync } = require('child_process');
   const deployRootWf = read('.github/workflows/deploy-root-site.yml');
 
-  // 1. Đúng biến môi trường được vite.config.ts hỗ trợ cho địa chỉ cũ
+  // 1. Đúng biến môi trường được vite.config.ts hỗ trợ cho địa chỉ cũ (tách biệt base path & canonical địa chỉ gốc)
   assert.ok(mainWf.includes('VITE_DEPLOY_TARGET: github-pages-legacy'));
   assert.ok(mainWf.includes('VITE_BASE_PATH: /truongthleloipongdrang/'));
   assert.ok(mainWf.includes('VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/'));
+  assert.ok(mainWf.includes('VITE_CANONICAL_SITE_URL: https://truongthleloipongdrang.github.io/'));
+  assert.ok(refreshWf.includes('VITE_CANONICAL_SITE_URL: https://truongthleloipongdrang.github.io/'));
+  assert.ok(deployRootWf.includes('VITE_CANONICAL_SITE_URL: https://truongthleloipongdrang.github.io/'));
   assert.ok(mainWf.includes('VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}'));
   assert.ok(mainWf.includes('VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}'));
   assert.ok(mainWf.includes('VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}'));
