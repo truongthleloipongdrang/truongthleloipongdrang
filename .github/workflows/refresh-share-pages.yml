@@ -1,0 +1,256 @@
+name: Cap nhat anh xem truoc chia se MXH & GitHub Pages
+
+on:
+  schedule:
+    # Tu dong dong bo bai moi tu Firebase Firestore & cap nhat anh xem truoc Zalo/Facebook moi 2 gio (mien phi 0d)
+    - cron: '15 */2 * * *'
+  workflow_dispatch:
+    # Cho phep Quan tri vien bam "Run workflow" de cap nhat ngay lap tuc sau khi dang bai moi hoac doi anh dai dien
+
+# Quyen toi thieu theo chuan chinh thuc cua GitHub Pages (chi dung khi dung repository website chinh)
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Dung chung nhom concurrency "pages" voi workflow chinh (main.yml) & khong huy ban deploy dang chay giua chung
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build_and_verify_og:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      is_main_website_repo: ${{ steps.repo_guard.outputs.is_main_website_repo }}
+      can_deploy_pages: ${{ steps.pages_guard.outputs.can_deploy_pages }}
+      pages_build_type: ${{ steps.pages_guard.outputs.pages_build_type }}
+    steps:
+      - name: Xac dinh repository & bao ve khong tao website Pages thu hai
+        id: repo_guard
+        run: |
+          CURRENT_REPO="${{ github.repository }}"
+          CURRENT_REF="${{ github.ref }}"
+          echo "Repository dang chay: $CURRENT_REPO (ref: $CURRENT_REF)"
+
+          if [ "$CURRENT_REPO" = "truongthleloipongdrang/truongthleloipongdrang" ] && [ "$CURRENT_REF" = "refs/heads/main" ]; then
+            echo "is_main_website_repo=true" >> "$GITHUB_OUTPUT"
+            echo "Xac nhan: Day la repository WEBSITE CHINH THUC (https://truongthleloipongdrang.github.io/truongthleloipongdrang/)."
+          else
+            echo "is_main_website_repo=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Repository '$CURRENT_REPO' (ref '$CURRENT_REF') KHONG phai nhanh main cua website chinh 'truongthleloipongdrang/truongthleloipongdrang'. Chi kiem tra build & Open Graph, KHONG bat va KHONG trien khai GitHub Pages tai day."
+          fi
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Check TypeScript
+        run: bunx tsc --noEmit
+
+      - name: Build website & tao trang chia se Open Graph rieng cho tung bai
+        run: npm run build
+        env:
+          VITE_DEPLOY_TARGET: github-pages-legacy
+          VITE_BASE_PATH: /truongthleloipongdrang/
+          VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/
+          REQUIRE_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' && 'true' || 'false' }}
+          SKIP_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID == '' && 'true' || 'false' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_ADMIN_EMAIL: ${{ vars.VITE_FIREBASE_ADMIN_EMAIL }}
+
+      - name: Bao toan ma xac minh Google Search Console & .nojekyll (KHONG ghi de sitemap.xml/robots.txt do Vite chuan hoa)
+        run: |
+          if [ -f "public/google0e237b742541a6c7.html" ]; then
+            cp "public/google0e237b742541a6c7.html" dist/
+            echo "Da giu nguyen tep xac minh Google: google0e237b742541a6c7.html"
+          fi
+          touch dist/.nojekyll
+
+      - name: Kiem tra toan ven website, SEO, bao mat PII/bi mat & trang chia se Open Graph trong dist/
+        id: og_verify_gate
+        env:
+          HAS_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' }}
+          SECRET_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SECRET_ROOT_TOKEN: ${{ secrets.ROOT_PAGES_DEPLOY_TOKEN }}
+        run: |
+          test -f dist/index.html
+          test -d dist/assets
+          test -f dist/share-manifest.json
+          test -f dist/404.html
+          test -f dist/sitemap.xml
+          test -f dist/robots.txt
+          test -d dist/share
+          node - <<'NODE'
+            const fs = require("fs");
+            const path = require("path");
+            const LEGACY_URL = "https://truongthleloipongdrang.github.io/truongthleloipongdrang/";
+
+            for (const forbidden of [
+              "dist/admissions.json",
+              "dist/feedback.json",
+              "dist/privateStudents.json",
+              "dist/assets/aistudio",
+              "dist/.env",
+              "dist/.env.local",
+              "dist/.env.production",
+            ]) {
+              if (fs.existsSync(forbidden)) {
+                console.error("PHAT HIEN TEP RIENG TU / NHAY CAM TRONG DIST:", forbidden);
+                process.exit(1);
+              }
+            }
+
+            if (fs.existsSync("dist/site-content.json")) {
+              const sc = JSON.parse(fs.readFileSync("dist/site-content.json", "utf8"));
+              if (Array.isArray(sc.students) && sc.students.length > 0) {
+                console.error("PHAT HIEN DU LIEU HOC SINH TRONG dist/site-content.json!");
+                process.exit(1);
+              }
+            }
+
+            const secretRegexes = [
+              /github_pat_[A-Za-z0-9_]{20,}/,
+              /ghp_[A-Za-z0-9]{20,}/,
+              /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+              /"private_key"\s*:\s*"-----BEGIN/,
+            ];
+            const runtimeSecrets = [
+              process.env.SECRET_GEMINI_KEY || "",
+              process.env.SECRET_ROOT_TOKEN || "",
+            ].filter((s) => s && s.length >= 16);
+
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (/\.(html|js|css|json|xml|txt|webmanifest)$/i.test(entry.name)) {
+                  const txt = fs.readFileSync(full, "utf8");
+                  for (const rx of secretRegexes) {
+                    if (rx.test(txt)) {
+                      console.error("PHAT HIEN KHOA/TOKEN BI MAT TRONG:", full);
+                      process.exit(1);
+                    }
+                  }
+                  for (const sv of runtimeSecrets) {
+                    if (txt.includes(sv)) {
+                      console.error("PHAT HIEN SECRET RUNTIME LOT VAO DIST:", full);
+                      process.exit(1);
+                    }
+                  }
+                }
+              }
+            }
+            walk("dist");
+
+            const sitemap = fs.readFileSync("dist/sitemap.xml", "utf8");
+            const robots = fs.readFileSync("dist/robots.txt", "utf8");
+            if (!sitemap.includes(`<loc>${LEGACY_URL}</loc>`)) {
+              console.error("dist/sitemap.xml khong khop dia chi cu!");
+              process.exit(1);
+            }
+            if (!robots.includes(`Sitemap: ${LEGACY_URL}sitemap.xml`)) {
+              console.error("dist/robots.txt khong khop Sitemap dia chi cu!");
+              process.exit(1);
+            }
+
+            const m = JSON.parse(fs.readFileSync("./dist/share-manifest.json", "utf8"));
+            console.log("Nguon du lieu Open Graph:", m.source, "| Trang thai Firestore:", m.firestoreStatus);
+            console.log("Tong so trang chia se OG rieng da tao:", m.count);
+            if (!m.count || m.count < 1 || m.baseUrl !== LEGACY_URL) {
+              console.error("dist/share-manifest.json khong hop le!");
+              process.exit(1);
+            }
+            if (Array.isArray(m.failedSources) && m.failedSources.length > 0) {
+              console.error("Open Graph co nguon Firestore truy van loi:", m.failedSources);
+              process.exit(1);
+            }
+            if (process.env.HAS_FIREBASE_PROJECT_ID === "true" && m.firestoreStatus !== "verified-complete") {
+              console.error("Open Graph chua xac minh day du tu Firestore:", m.firestoreStatus);
+              process.exit(1);
+            }
+          NODE
+
+      - name: Kiem tra chi-doc nguon xuat ban GitHub Pages hien tai (KHONG tu y bat/doi nguon)
+        id: pages_guard
+        if: steps.repo_guard.outputs.is_main_website_repo == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGACY_DISABLED: ${{ vars.LEGACY_PAGES_DEPLOY_DISABLED }}
+        run: |
+          if [ "$LEGACY_DISABLED" = "true" ]; then
+            echo "can_deploy_pages=false" >> "$GITHUB_OUTPUT"
+            echo "pages_build_type=disabled_by_var" >> "$GITHUB_OUTPUT"
+            echo "::notice::Cong tac LEGACY_PAGES_DEPLOY_DISABLED=true dang BAT. Ngung xuat ban dia chi cu /truongthleloipongdrang/."
+            exit 0
+          fi
+
+          API_URL="https://api.github.com/repos/${{ github.repository }}/pages"
+          HTTP_CODE=$(curl -sS -o /tmp/pages_info.json -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$API_URL")
+
+          echo "GitHub Pages API HTTP status: $HTTP_CODE"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "can_deploy_pages=false" >> "$GITHUB_OUTPUT"
+            echo "pages_build_type=not_enabled" >> "$GITHUB_OUTPUT"
+            echo "::warning::Repository '${{ github.repository }}' chua bat GitHub Pages (HTTP $HTTP_CODE). Bo qua buoc deploy de KHONG tu dong kich hoat Pages."
+            exit 0
+          fi
+
+          BUILD_TYPE=$(node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/pages_info.json","utf8")); console.log(d.build_type || "unknown");')
+          HTML_URL=$(node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/pages_info.json","utf8")); console.log(d.html_url || "");')
+          echo "pages_build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "Nguon xuat ban hien tai: build_type=$BUILD_TYPE | url=$HTML_URL"
+
+          if [ "$BUILD_TYPE" = "workflow" ]; then
+            echo "can_deploy_pages=true" >> "$GITHUB_OUTPUT"
+            echo "Xac nhan nguon xuat ban la GitHub Actions (workflow) — cho phep trien khai toan bo dist/ len $HTML_URL."
+          else
+            echo "can_deploy_pages=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GitHub Pages dang dung nguon '$BUILD_TYPE' (Deploy from a branch). KHONG tu y chuyen sang GitHub Actions de bao ve quy trinh trien khai cu."
+          fi
+
+      - name: Configure GitHub Pages
+        if: steps.repo_guard.outputs.is_main_website_repo == 'true' && steps.pages_guard.outputs.can_deploy_pages == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: steps.repo_guard.outputs.is_main_website_repo == 'true' && steps.pages_guard.outputs.can_deploy_pages == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    needs: build_and_verify_og
+    if: >-
+      github.repository == 'truongthleloipongdrang/truongthleloipongdrang' &&
+      github.ref == 'refs/heads/main' &&
+      needs.build_and_verify_og.outputs.is_main_website_repo == 'true' &&
+      needs.build_and_verify_og.outputs.can_deploy_pages == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,25 +1,46 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="vi">
   <head>
-    <meta charset="utf-8">
-    <title>Trường Tiểu Học Lê Lợi - Đang chuyển hướng...</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>Trường Tiểu học Lê Lợi – Xã Pơng Drang</title>
     <script>
-      // Single Page Apps for GitHub Pages
-      // Redirects 404 to index.html with query/hash
-      var segmentCount = 1;
-      var location = window.location;
-      location.replace(
-        location.protocol + '//' + location.hostname + (location.port ? ':' + location.port : '') +
-        location.pathname.split('/').slice(0, 1 + segmentCount).join('/') + '/?p=/' +
-        location.pathname.slice(1).split('/').slice(segmentCount).join('/').replace(/&/g, '~and~') +
-        (location.search ? '&q=' + location.search.slice(1).replace(/&/g, '~and~') : '') +
-        location.hash
-      );
+      (function () {
+        var pathname = window.location.pathname || '/';
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+        var isLegacySubpath = /^\/truongthleloipongdrang(?:\/|$)/i.test(pathname);
+        var basePath = isLegacySubpath ? '/truongthleloipongdrang/' : '/';
+
+        function safeRedirect(target) {
+          var current = pathname + search + hash;
+          if (!target || target === current) return;
+          try {
+            window.location.replace(target);
+          } catch (e) {
+            window.location.href = target;
+          }
+        }
+
+        var shareMatch = pathname.match(/(?:^|\/)share\/(tin-tuc|hoat-dong|thu-vien-anh|album-anh|tai-lieu)\/([^/?#]+)\/?$/i);
+        if (shareMatch && shareMatch[1] && shareMatch[2]) {
+          var slug = encodeURIComponent(shareMatch[1].toLowerCase());
+          var rawId = shareMatch[2];
+          try { rawId = decodeURIComponent(rawId); } catch (e) {}
+          safeRedirect(basePath + '?loai=' + slug + '&id=' + encodeURIComponent(rawId) + hash);
+          return;
+        }
+
+        if (pathname !== basePath) {
+          safeRedirect(basePath + search + hash);
+        }
+      })();
     </script>
   </head>
-  <body style="font-family: sans-serif; text-align: center; padding: 50px; background: #064e3b; color: white;">
-    <h2>Trường Tiểu Học Lê Lợi - Pơng Drang, Đắk Lắk</h2>
+  <body style="font-family: system-ui, sans-serif; text-align: center; padding: 48px 16px; background: #064e3b; color: #ffffff;">
+    <h2>Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk</h2>
     <p>Đang tải trang, vui lòng chờ trong giây lát...</p>
-    <p><a href="./" style="color: #fbbf24; text-decoration: underline;">Bấm vào đây nếu không tự động chuyển hướng</a></p>
+    <p><a href="/" style="color: #fbbf24; text-decoration: underline;">Bấm vào đây nếu không tự động chuyển hướng</a></p>
   </body>
 </html>

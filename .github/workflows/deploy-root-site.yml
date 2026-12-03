@@ -1,0 +1,402 @@
+name: Trien khai Website Chinh len Dia Chi Goc (truongthleloipongdrang.github.io)
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Tu dong lam moi trang chia se Open Graph (/share/...) tu Firestore moi 2 gio (chi xuat ban khi ROOT_DEPLOY_ENABLED=true)
+    - cron: '15 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Mac dinh TRUE (an toan): chi kiem tra TypeScript, Build, bao mat & Open Graph (KHONG ghi sang repo dia chi goc)'
+        required: false
+        default: true
+        type: boolean
+      verify_legacy_compat:
+        description: 'Tuy chon (giai doan chuyen tiep): kiem tra them tuong thich ban build thu muc cu /truongthleloipongdrang/'
+        required: false
+        default: false
+        type: boolean
+      audit_legacy_urls:
+        description: 'Ra soat CHI-DOC cac duong dan cu trong du lieu cong khai Firestore (in bao cao trong Summary, KHONG sua du lieu)'
+        required: false
+        default: true
+        type: boolean
+
+# Quyen toi thieu tren kho ma nguon chinh (chi doc; quyen ghi sang repo dia chi goc dung Secret rieng ROOT_PAGES_DEPLOY_TOKEN)
+permissions:
+  contents: read
+
+concurrency:
+  group: "deploy-root-site"
+  cancel-in-progress: false
+
+jobs:
+  build_verify_and_publish_root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Xac dinh repository & khoa bao ve kho nguon duy nhat
+        id: repo_guard
+        run: |
+          CURRENT_REPO="${{ github.repository }}"
+          CURRENT_REF="${{ github.ref }}"
+          echo "Repository dang chay: $CURRENT_REPO (ref: $CURRENT_REF)"
+
+          if [ "$CURRENT_REPO" = "truongthleloipongdrang/truongthleloipongdrang" ] && [ "$CURRENT_REF" = "refs/heads/main" ]; then
+            echo "can_publish_root=true" >> "$GITHUB_OUTPUT"
+            echo "Xac nhan: Kho ma nguon chinh (truongthleloipongdrang/truongthleloipongdrang, nhanh main)."
+          else
+            echo "can_publish_root=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Repository '$CURRENT_REPO' (ref '$CURRENT_REF') khong phai nhanh main cua kho chinh. Chi chay kiem tra build, KHONG xuat ban sang kho dia chi goc."
+          fi
+
+      - name: Checkout kho ma nguon chinh
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Kiem tra TypeScript (bat buoc 0 loi truoc khi build)
+        run: npx tsc --noEmit
+
+      - name: Build ban website CHINH THUC duy nhat tai DIA CHI GOC (https://truongthleloipongdrang.github.io/)
+        run: npm run build
+        env:
+          VITE_DEPLOY_TARGET: github-pages-root
+          VITE_BASE_PATH: /
+          VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/
+          VITE_CANONICAL_SITE_URL: https://truongthleloipongdrang.github.io/
+          REQUIRE_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' && 'true' || 'false' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_ADMIN_EMAIL: ${{ vars.VITE_FIREBASE_ADMIN_EMAIL }}
+
+      - name: Bao toan tep xac minh Google Search Console & .nojekyll
+        run: |
+          if [ -f "public/google0e237b742541a6c7.html" ]; then
+            cp "public/google0e237b742541a6c7.html" dist/
+          fi
+          touch dist/.nojekyll
+
+      - name: Cong kiem soat chat luong, bao mat PII/bi mat & Open Graph ban build DIA CHI GOC
+        id: og_and_security_gate
+        env:
+          HAS_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' }}
+          SECRET_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SECRET_ROOT_TOKEN: ${{ secrets.ROOT_PAGES_DEPLOY_TOKEN }}
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+
+          const requiredFiles = [
+            'dist/index.html',
+            'dist/404.html',
+            'dist/sitemap.xml',
+            'dist/robots.txt',
+            'dist/manifest.webmanifest',
+            'dist/favicon.svg',
+            'dist/favicon-96x96.png',
+            'dist/favicon-192x192.png',
+            'dist/apple-touch-icon.png',
+            'dist/share-manifest.json',
+            'dist/.nojekyll',
+            'dist/google0e237b742541a6c7.html',
+          ];
+
+          for (const rel of requiredFiles) {
+            if (!fs.existsSync(rel)) {
+              console.error('THIEU TEP BAT BUOC:', rel);
+              process.exit(1);
+            }
+          }
+
+          if (!fs.existsSync('dist/assets') || fs.readdirSync('dist/assets').length === 0) {
+            console.error('THIEU thu muc dist/assets hoac rong!');
+            process.exit(1);
+          }
+          if (!fs.existsSync('dist/share') || fs.readdirSync('dist/share').length === 0) {
+            console.error('THIEU thu muc dist/share (trang Open Graph tung bai)!');
+            process.exit(1);
+          }
+
+          // 1. Cam tuyet doi tep du lieu rieng tu, tep mau dev va tep cau hinh nhay cam trong dist/
+          const forbiddenArtifacts = [
+            'dist/admissions.json',
+            'dist/feedback.json',
+            'dist/privateStudents.json',
+            'dist/assets/aistudio',
+            'dist/.env',
+            'dist/.env.local',
+            'dist/.env.production',
+            'dist/.env.development',
+          ];
+          for (const forbidden of forbiddenArtifacts) {
+            if (fs.existsSync(forbidden)) {
+              console.error('PHAT HIEN TEP RIENG TU / NHAY CAM TRONG DIST:', forbidden);
+              process.exit(1);
+            }
+          }
+
+          // 2. Bao dam dist/site-content.json khong chua danh sach hoc sinh
+          if (fs.existsSync('dist/site-content.json')) {
+            const siteContent = JSON.parse(fs.readFileSync('dist/site-content.json', 'utf8'));
+            if (Array.isArray(siteContent.students) && siteContent.students.length > 0) {
+              console.error('PHAT HIEN DU LIEU HOC SINH TRONG dist/site-content.json!');
+              process.exit(1);
+            }
+          }
+
+          // 3. Quet lo lot token/khoa bi mat trong toan bo tep van ban cua dist/
+          const forbiddenSecretRegexes = [
+            /github_pat_[A-Za-z0-9_]{20,}/,
+            /ghp_[A-Za-z0-9]{20,}/,
+            /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+            /"private_key"\s*:\s*"-----BEGIN/,
+          ];
+          const runtimeSecrets = [
+            process.env.SECRET_GEMINI_KEY || '',
+            process.env.SECRET_ROOT_TOKEN || '',
+          ].filter((s) => s && s.length >= 16);
+
+          function walkTextFiles(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                walkTextFiles(full);
+              } else if (/\.(html|js|css|json|xml|txt|webmanifest)$/i.test(entry.name)) {
+                const content = fs.readFileSync(full, 'utf8');
+                for (const rx of forbiddenSecretRegexes) {
+                  if (rx.test(content)) {
+                    console.error('PHAT HIEN MAU KHOA/TOKEN BI MAT TRONG:', full);
+                    process.exit(1);
+                  }
+                }
+                for (const secretVal of runtimeSecrets) {
+                  if (content.includes(secretVal)) {
+                    console.error('PHAT HIEN SECRET RUNTIME LOT VAO DIST:', full);
+                    process.exit(1);
+                  }
+                }
+              }
+            }
+          }
+          walkTextFiles('dist');
+
+          // 4. Kiem tra HTML, SEO, favicon, manifest dia chi goc
+          const html = fs.readFileSync('dist/index.html', 'utf8');
+          if (!html.includes('href="/assets/') && !html.includes('src="/assets/')) {
+            console.error('dist/index.html KHONG dung base path "/" cho tai nguyen /assets/!');
+            process.exit(1);
+          }
+          if (html.includes('/truongthleloipongdrang/')) {
+            console.error('dist/index.html van con duong dan thu muc cu /truongthleloipongdrang/!');
+            process.exit(1);
+          }
+          if (!html.includes('<link rel="canonical" href="https://truongthleloipongdrang.github.io/"')) {
+            console.error('dist/index.html thieu canonical dia chi goc!');
+            process.exit(1);
+          }
+          if (!html.includes('href="/favicon-96x96.png"') || !html.includes('href="/manifest.webmanifest"')) {
+            console.error('dist/index.html chua chuan hoa link favicon/manifest sang dia chi goc "/"!');
+            process.exit(1);
+          }
+          if (!html.includes('"@type": "WebSite"') || !html.includes('Trường Tiểu học Lê Lợi – Xã Pơng Drang')) {
+            console.error('dist/index.html thieu Schema.org WebSite voi ten chinh thuc!');
+            process.exit(1);
+          }
+          if (html.includes('photo-1580582932707-520aed937b7b')) {
+            console.error('dist/index.html van con anh phong hoc Unsplash cu!');
+            process.exit(1);
+          }
+
+          const webManifest = JSON.parse(fs.readFileSync('dist/manifest.webmanifest', 'utf8'));
+          if (webManifest.start_url !== '/' || webManifest.scope !== '/') {
+            console.error('dist/manifest.webmanifest chua chuan hoa start_url/scope ve "/"!');
+            process.exit(1);
+          }
+
+          const sitemap = fs.readFileSync('dist/sitemap.xml', 'utf8');
+          if (!sitemap.includes('<loc>https://truongthleloipongdrang.github.io/</loc>')) {
+            console.error('dist/sitemap.xml khong dung dia chi goc!');
+            process.exit(1);
+          }
+          if (/student|parent|draft|private|admin/i.test(sitemap)) {
+            console.error('dist/sitemap.xml chua URL rieng tu/nhap!');
+            process.exit(1);
+          }
+
+          const robots = fs.readFileSync('dist/robots.txt', 'utf8');
+          if (!robots.includes('Sitemap: https://truongthleloipongdrang.github.io/sitemap.xml')) {
+            console.error('dist/robots.txt khong dung Sitemap dia chi goc!');
+            process.exit(1);
+          }
+
+          // 5. Xac minh nguon du lieu Open Graph: chan xuat ban neu Firestore loi hoac du lieu khong day du
+          const manifest = JSON.parse(fs.readFileSync('dist/share-manifest.json', 'utf8'));
+          if (!manifest.count || manifest.count < 1 || manifest.baseUrl !== 'https://truongthleloipongdrang.github.io/') {
+            console.error('dist/share-manifest.json khong hop le:', manifest.baseUrl, manifest.count);
+            process.exit(1);
+          }
+          if (Array.isArray(manifest.failedSources) && manifest.failedSources.length > 0) {
+            console.error('Open Graph co nguon Firestore truy van loi — CHAN XUAT BAN:', manifest.failedSources);
+            process.exit(1);
+          }
+          const hasFirebaseId = process.env.HAS_FIREBASE_PROJECT_ID === 'true';
+          if (hasFirebaseId && manifest.firestoreStatus !== 'verified-complete') {
+            console.error('Open Graph chua duoc xac minh day du tu Firestore:', manifest.firestoreStatus, manifest.source);
+            process.exit(1);
+          }
+
+          const outFile = process.env.GITHUB_OUTPUT;
+          if (outFile) {
+            const ogVerifiedForPublish = manifest.firestoreStatus === 'verified-complete' && (manifest.source === 'firestore' || manifest.source === 'merged');
+            fs.appendFileSync(outFile, `og_verified_for_publish=${ogVerifiedForPublish}\n`);
+            fs.appendFileSync(outFile, `og_source=${manifest.source}\n`);
+            fs.appendFileSync(outFile, `og_firestore_status=${manifest.firestoreStatus}\n`);
+          }
+
+          console.log('KIEM TRA BAN BUILD DIA CHI GOC DAT 100% — So trang OG:', manifest.count, '| Nguon:', manifest.source, '| Trang thai Firestore:', manifest.firestoreStatus);
+          NODE
+
+      - name: Ra soat CHI-DOC duong dan cu trong du lieu cong khai Firestore (neu duoc chon)
+        if: github.event_name == 'workflow_dispatch' && inputs.audit_legacy_urls == true
+        run: |
+          if [ -f "scripts/audit-legacy-urls.cjs" ]; then
+            if [ -n "${VITE_FIREBASE_PROJECT_ID}" ]; then
+              node scripts/audit-legacy-urls.cjs --project-id="${VITE_FIREBASE_PROJECT_ID}"
+            else
+              node scripts/audit-legacy-urls.cjs --local-only
+            fi
+          else
+            echo "::error::Khong tim thay scripts/audit-legacy-urls.cjs!"
+            exit 1
+          fi
+        env:
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+
+      - name: (Tuy chon giai doan chuyen tiep) Kiem tra tuong thich ban build thu muc cu
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_legacy_compat == true
+        run: |
+          npm run build
+          node - <<'NODE'
+          const fs = require('fs');
+          const html = fs.readFileSync('dist-legacy-check/index.html', 'utf8');
+          if (!html.includes('/truongthleloipongdrang/assets/')) {
+            console.error('Ban build thu muc cu khong dung base path /truongthleloipongdrang/!');
+            process.exit(1);
+          }
+          for (const forbidden of ['dist-legacy-check/admissions.json', 'dist-legacy-check/feedback.json', 'dist-legacy-check/assets/aistudio']) {
+            if (fs.existsSync(forbidden)) {
+              console.error('PHAT HIEN TEP RIENG TU TRONG BAN BUILD THU MUC CU:', forbidden);
+              process.exit(1);
+            }
+          }
+          const m = JSON.parse(fs.readFileSync('dist-legacy-check/share-manifest.json', 'utf8'));
+          if (!m.count || m.baseUrl !== 'https://truongthleloipongdrang.github.io/truongthleloipongdrang/') {
+            console.error('Manifest ban thu muc cu khong khop:', m.baseUrl, m.count);
+            process.exit(1);
+          }
+          console.log('KIEM TRA TUONG THICH DIA CHI CU DAT 100% — So trang OG:', m.count, '| Nguon:', m.source);
+          NODE
+          rm -rf dist-legacy-check
+        env:
+          VITE_DEPLOY_TARGET: github-pages-legacy
+          VITE_BASE_PATH: /truongthleloipongdrang/
+          VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/
+          VITE_OUT_DIR: dist-legacy-check
+          SKIP_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID == '' && 'true' || 'false' }}
+          REQUIRE_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' && 'true' || 'false' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_ADMIN_EMAIL: ${{ vars.VITE_FIREBASE_ADMIN_EMAIL }}
+
+      - name: Cong khoa an toan xuat ban (ROOT_DEPLOY_ENABLED, Dry Run, Token & OG Firestore)
+        id: publish_gate
+        if: steps.repo_guard.outputs.can_publish_root == 'true'
+        env:
+          ROOT_DEPLOY_ENABLED: ${{ vars.ROOT_DEPLOY_ENABLED }}
+          HAS_ROOT_TOKEN: ${{ secrets.ROOT_PAGES_DEPLOY_TOKEN != '' }}
+          IS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+          OG_VERIFIED_FOR_PUBLISH: ${{ steps.og_and_security_gate.outputs.og_verified_for_publish }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # Cong 1: Cong tac khoa trien khai ROOT_DEPLOY_ENABLED ap dung cho MOI trigger (push, schedule, workflow_dispatch)
+          if [ "$ROOT_DEPLOY_ENABLED" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Cong khoa an toan dang BAT (vars.ROOT_DEPLOY_ENABLED='${ROOT_DEPLOY_ENABLED:-chua_cau_hinh}', trigger='${EVENT_NAME}'). Chi build & kiem thu, KHONG ghi sang repo truongthleloipongdrang.github.io."
+            exit 0
+          fi
+
+          # Cong 2: Che do Dry Run (mac dinh true khi chay thu cong)
+          if [ "$IS_DRY_RUN" = "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Che do dry_run=true — da xac nhan build dia chi goc thanh cong, KHONG ghi len repo dia chi goc."
+            exit 0
+          fi
+
+          # Cong 3: Bat buoc xac minh Open Graph day du tu Firestore truoc khi ghi de website goc
+          if [ "$OG_VERIFIED_FOR_PUBLISH" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Open Graph chua duoc xac minh day du tu Firebase Firestore (og_verified_for_publish=${OG_VERIFIED_FOR_PUBLISH}). Chan xuat ban de khong ghi de trang OG dang hoat dong bang du lieu cuc bo."
+            exit 0
+          fi
+
+          # Cong 4: Bat buoc co Fine-grained PAT rieng
+          if [ "$HAS_ROOT_TOKEN" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Chua cau hinh GitHub Secret 'ROOT_PAGES_DEPLOY_TOKEN' (Fine-grained PAT chi cap quyen Contents: Read and write cho repo truongthleloipongdrang.github.io). Bo qua buoc xuat ban."
+            exit 0
+          fi
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "Tat ca 4 cong khoa bao mat deu hop le — cho phep xuat ban sang truongthleloipongdrang/truongthleloipongdrang.github.io."
+
+      - name: Checkout kho website DIA CHI GOC (truongthleloipongdrang.github.io)
+        if: steps.repo_guard.outputs.can_publish_root == 'true' && steps.publish_gate.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: truongthleloipongdrang/truongthleloipongdrang.github.io
+          ref: main
+          token: ${{ secrets.ROOT_PAGES_DEPLOY_TOKEN }}
+          path: _root_site_repo
+
+      - name: Dong bo ban build da kiem duyet & day len kho dia chi goc (giu lich su Git de khoi phuc 1 buoc)
+        if: steps.repo_guard.outputs.can_publish_root == 'true' && steps.publish_gate.outputs.ready == 'true'
+        run: |
+          # Chi thay the tep static da kiem duyet; giu nguyen .git, README.md va .github neu co
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='README.md' \
+            --exclude='.github' \
+            dist/ _root_site_repo/
+
+          cd _root_site_repo
+          git config user.name "truongthleloipongdrang-bot"
+          git config user.email "truongthleloipongdrang@gmail.com"
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "Khong co thay doi moi can xuat ban len truongthleloipongdrang.github.io."
+            exit 0
+          fi
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          git commit -m "Deploy root website from truongthleloipongdrang@${SHORT_SHA}"
+          git push origin main
+          echo "Da day ban build sach len truongthleloipongdrang/truongthleloipongdrang.github.io (nhanh main). GitHub Pages se tu dong xuat ban trong ~30-60 giay."

@@ -14,8 +14,10 @@ import {
 } from './shareImageHelpers';
 
 export const SCHOOL_SHARE_SITE_NAME = 'Trường Tiểu học Lê Lợi – Xã Pơng Drang, Đắk Lắk';
-export const SCHOOL_CANONICAL_BASE_URL =
+export const SCHOOL_ROOT_BASE_URL = 'https://truongthleloipongdrang.github.io/';
+export const SCHOOL_LEGACY_BASE_URL =
   'https://truongthleloipongdrang.github.io/truongthleloipongdrang/';
+export const SCHOOL_CANONICAL_BASE_URL = SCHOOL_ROOT_BASE_URL;
 
 export type PublicShareContentType =
   | 'news'
@@ -59,11 +61,39 @@ export interface ShareManifestEntryLite {
 }
 
 let loadedShareManifestEntries: Record<string, ShareManifestEntryLite> | null = null;
+let loadedShareManifestBaseUrl: string | null = null;
+let shareManifestLoadedSuccessfully = false;
 let shareManifestFetchPromise: Promise<Record<string, ShareManifestEntryLite>> | null = null;
+
+async function fetchManifestFromUrl(
+  url: string
+): Promise<{ entries: Record<string, ShareManifestEntryLite>; baseUrl: string } | null> {
+  try {
+    const res = await fetch(url, { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && typeof data === 'object' && data.entries && typeof data.entries === 'object') {
+      const resolvedBase =
+        typeof data.baseUrl === 'string' && /^https?:\/\//i.test(data.baseUrl)
+          ? normalizeBaseUrlWithTrailingSlash(data.baseUrl)
+          : normalizeBaseUrlWithTrailingSlash(url.replace(/share-manifest\.json(?:\?.*)?$/i, ''));
+      return {
+        entries: data.entries as Record<string, ShareManifestEntryLite>,
+        baseUrl: resolvedBase,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Tải nhẹ tệp `share-manifest.json` sinh lúc build GitHub Pages (hoặc phục vụ động trên AI Studio Preview).
- * Không bao giờ ném lỗi nếu tệp chưa tồn tại — tự động dự phòng mượt sang URL `?loai=...&id=...`.
+ * - Trên tên miền `truongthleloipongdrang.github.io` (dù đang ở địa chỉ gốc `/` hay địa chỉ cũ `/truongthleloipongdrang/`):
+ *   ưu tiên kiểm tra `https://truongthleloipongdrang.github.io/share-manifest.json` (cùng origin, không bị CORS).
+ *   Nếu địa chỉ gốc đã xuất bản, mọi liên kết chia sẻ mới tự động ưu tiên địa chỉ gốc;
+ *   nếu chưa xuất bản, tự dự phòng về địa chỉ hiện tại (không bao giờ chia sẻ đường dẫn 404).
  */
 export async function loadShareManifest(
   explicitManifestUrl?: string
@@ -72,33 +102,56 @@ export async function loadShareManifest(
   if (shareManifestFetchPromise) return shareManifestFetchPromise;
   if (typeof fetch !== 'function') {
     loadedShareManifestEntries = {};
+    loadedShareManifestBaseUrl = null;
+    shareManifestLoadedSuccessfully = false;
     return loadedShareManifestEntries;
   }
 
   shareManifestFetchPromise = (async () => {
     try {
-      const targetUrl =
-        explicitManifestUrl ||
-        (typeof window !== 'undefined' && window.location
-          ? `${normalizeBaseUrlWithTrailingSlash(
-              `${window.location.origin}${window.location.pathname}`
-            )}share-manifest.json`
-          : './share-manifest.json');
+      const candidateUrls: string[] = [];
 
-      const res = await fetch(targetUrl, { cache: 'no-cache' });
-      if (!res.ok) {
-        loadedShareManifestEntries = {};
-        return loadedShareManifestEntries;
-      }
-      const data = await res.json();
-      if (data && typeof data === 'object' && data.entries && typeof data.entries === 'object') {
-        loadedShareManifestEntries = data.entries as Record<string, ShareManifestEntryLite>;
+      if (explicitManifestUrl) {
+        candidateUrls.push(explicitManifestUrl);
+      } else if (typeof window !== 'undefined' && window.location) {
+        const currentOrigin = window.location.origin;
+        const currentBase = normalizeBaseUrlWithTrailingSlash(
+          `${currentOrigin}${window.location.pathname}`
+        );
+        const hostname = (window.location.hostname || '').toLowerCase();
+
+        // Khi truy cập trên GitHub Pages của trường (cả gốc '/' lẫn thư mục cũ '/truongthleloipongdrang/'),
+        // kiểm tra manifest của địa chỉ gốc trước để ưu tiên liên kết chia sẻ về địa chỉ gốc khi đã triển khai xong.
+        if (hostname === 'truongthleloipongdrang.github.io') {
+          candidateUrls.push(`${currentOrigin}/share-manifest.json`);
+          if (currentBase !== `${currentOrigin}/`) {
+            candidateUrls.push(`${currentBase}share-manifest.json`);
+          }
+        } else {
+          candidateUrls.push(`${currentBase}share-manifest.json`);
+        }
       } else {
-        loadedShareManifestEntries = {};
+        candidateUrls.push('./share-manifest.json');
       }
+
+      for (const candidate of candidateUrls) {
+        const loaded = await fetchManifestFromUrl(candidate);
+        if (loaded) {
+          loadedShareManifestEntries = loaded.entries;
+          loadedShareManifestBaseUrl = loaded.baseUrl;
+          shareManifestLoadedSuccessfully = true;
+          return loadedShareManifestEntries;
+        }
+      }
+
+      loadedShareManifestEntries = {};
+      loadedShareManifestBaseUrl = null;
+      shareManifestLoadedSuccessfully = false;
       return loadedShareManifestEntries;
     } catch {
       loadedShareManifestEntries = {};
+      loadedShareManifestBaseUrl = null;
+      shareManifestLoadedSuccessfully = false;
       return loadedShareManifestEntries;
     } finally {
       shareManifestFetchPromise = null;
@@ -109,10 +162,17 @@ export async function loadShareManifest(
 }
 
 export function setShareManifestEntriesForTesting(
-  entries: Record<string, ShareManifestEntryLite> | null
+  entries: Record<string, ShareManifestEntryLite> | null,
+  baseUrl?: string | null
 ): void {
   loadedShareManifestEntries = entries;
+  loadedShareManifestBaseUrl = baseUrl ? normalizeBaseUrlWithTrailingSlash(baseUrl) : null;
+  shareManifestLoadedSuccessfully = Boolean(entries);
   shareManifestFetchPromise = null;
+}
+
+export function isShareManifestLoaded(): boolean {
+  return shareManifestLoadedSuccessfully;
 }
 
 export function getShareManifestEntry(
@@ -200,6 +260,9 @@ export function resolveCurrentBaseUrl(explicitBaseUrl?: string): string {
   if (explicitBaseUrl && explicitBaseUrl.trim()) {
     return explicitBaseUrl.trim();
   }
+  if (loadedShareManifestBaseUrl) {
+    return loadedShareManifestBaseUrl;
+  }
   if (typeof window !== 'undefined' && window.location) {
     const { origin, pathname } = window.location;
     if (origin && origin !== 'null' && /^https?:\/\//i.test(origin)) {
@@ -210,11 +273,11 @@ export function resolveCurrentBaseUrl(explicitBaseUrl?: string): string {
 }
 
 /**
- * Tạo đường dẫn riêng duy nhất, ổn định cho từng bài đăng công khai trên GitHub Pages:
- * - Khi bài đã có trang HTML tĩnh riêng (`share/<slug>/<id>/index.html` trong `share-manifest.json`):
- *   trả về `.../share/<slug>/<id>/?v=<ogVersion>` để Zalo/Facebook đọc ĐÚNG ảnh, tiêu đề, mô tả riêng của bài (không cần JS)
- *   và tự xóa cache cũ khi bài thay đổi ảnh đại diện.
- * - Khi bài vừa mới đăng trước lần build kế tiếp: dự phòng an toàn về `...?loai=<slug>&id=<id>` (luôn HTTP 200, không bao giờ 404).
+ * Tạo đường dẫn riêng duy nhất, ổn định cho từng bài đăng công khai:
+ * - Ưu tiên địa chỉ gốc `https://truongthleloipongdrang.github.io/` khi website gốc đã xuất bản `share-manifest.json`.
+ * - CHỈ trả về `.../share/<slug>/<id>/?v=<ogVersion>` khi bài ĐÃ thực sự tồn tại trong `share-manifest.json`
+ *   (tuyệt đối không chia sẻ URL `/share/...` chưa tồn tại gây 404).
+ * - Khi bài vừa mới đăng trước lần cập nhật kế tiếp: dự phòng an toàn về `...?loai=<slug>&id=<id>` (luôn mở thẳng đúng bài viết).
  */
 export function buildArticleShareUrl(
   type: PublicShareContentType,
