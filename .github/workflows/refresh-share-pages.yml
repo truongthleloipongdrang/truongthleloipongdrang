@@ -64,59 +64,142 @@ jobs:
       - name: Build website & tao trang chia se Open Graph rieng cho tung bai
         run: npm run build
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VITE_DEPLOY_TARGET: github-pages-legacy
           VITE_BASE_PATH: /truongthleloipongdrang/
           VITE_PUBLIC_SITE_URL: https://truongthleloipongdrang.github.io/truongthleloipongdrang/
           REQUIRE_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' && 'true' || 'false' }}
+          SKIP_REMOTE_OG_FETCH: ${{ vars.VITE_FIREBASE_PROJECT_ID == '' && 'true' || 'false' }}
           VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
           VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
           VITE_FIREBASE_ADMIN_EMAIL: ${{ vars.VITE_FIREBASE_ADMIN_EMAIL }}
 
-      - name: Bao toan tep SEO cua website chinh (Google Verify, sitemap, robots)
+      - name: Bao toan ma xac minh Google Search Console & .nojekyll (KHONG ghi de sitemap.xml/robots.txt do Vite chuan hoa)
         run: |
-          for seo_file in google0e237b742541a6c7.html sitemap.xml robots.txt; do
-            if [ -f "public/$seo_file" ]; then
-              cp "public/$seo_file" dist/
-              echo "Da giu nguyen tep SEO: $seo_file"
-            fi
-          done
+          if [ -f "public/google0e237b742541a6c7.html" ]; then
+            cp "public/google0e237b742541a6c7.html" dist/
+            echo "Da giu nguyen tep xac minh Google: google0e237b742541a6c7.html"
+          fi
+          touch dist/.nojekyll
 
-      - name: Kiem tra toan ven website, bao mat PII & trang chia se Open Graph trong dist/
+      - name: Kiem tra toan ven website, SEO, bao mat PII/bi mat & trang chia se Open Graph trong dist/
+        id: og_verify_gate
+        env:
+          HAS_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID != '' }}
+          SECRET_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SECRET_ROOT_TOKEN: ${{ secrets.ROOT_PAGES_DEPLOY_TOKEN }}
         run: |
           test -f dist/index.html
           test -d dist/assets
           test -f dist/share-manifest.json
           test -f dist/404.html
+          test -f dist/sitemap.xml
+          test -f dist/robots.txt
           test -d dist/share
-          node -e '
+          node - <<'NODE'
             const fs = require("fs");
-            for (const forbidden of ["dist/admissions.json", "dist/feedback.json", "dist/privateStudents.json", "dist/assets/aistudio", "dist/.env", "dist/.env.local"]) {
+            const path = require("path");
+            const LEGACY_URL = "https://truongthleloipongdrang.github.io/truongthleloipongdrang/";
+
+            for (const forbidden of [
+              "dist/admissions.json",
+              "dist/feedback.json",
+              "dist/privateStudents.json",
+              "dist/assets/aistudio",
+              "dist/.env",
+              "dist/.env.local",
+              "dist/.env.production",
+            ]) {
               if (fs.existsSync(forbidden)) {
                 console.error("PHAT HIEN TEP RIENG TU / NHAY CAM TRONG DIST:", forbidden);
                 process.exit(1);
               }
             }
+
+            if (fs.existsSync("dist/site-content.json")) {
+              const sc = JSON.parse(fs.readFileSync("dist/site-content.json", "utf8"));
+              if (Array.isArray(sc.students) && sc.students.length > 0) {
+                console.error("PHAT HIEN DU LIEU HOC SINH TRONG dist/site-content.json!");
+                process.exit(1);
+              }
+            }
+
+            const secretRegexes = [
+              /github_pat_[A-Za-z0-9_]{20,}/,
+              /ghp_[A-Za-z0-9]{20,}/,
+              /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+              /"private_key"\s*:\s*"-----BEGIN/,
+            ];
+            const runtimeSecrets = [
+              process.env.SECRET_GEMINI_KEY || "",
+              process.env.SECRET_ROOT_TOKEN || "",
+            ].filter((s) => s && s.length >= 16);
+
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (/\.(html|js|css|json|xml|txt|webmanifest)$/i.test(entry.name)) {
+                  const txt = fs.readFileSync(full, "utf8");
+                  for (const rx of secretRegexes) {
+                    if (rx.test(txt)) {
+                      console.error("PHAT HIEN KHOA/TOKEN BI MAT TRONG:", full);
+                      process.exit(1);
+                    }
+                  }
+                  for (const sv of runtimeSecrets) {
+                    if (txt.includes(sv)) {
+                      console.error("PHAT HIEN SECRET RUNTIME LOT VAO DIST:", full);
+                      process.exit(1);
+                    }
+                  }
+                }
+              }
+            }
+            walk("dist");
+
+            const sitemap = fs.readFileSync("dist/sitemap.xml", "utf8");
+            const robots = fs.readFileSync("dist/robots.txt", "utf8");
+            if (!sitemap.includes(`<loc>${LEGACY_URL}</loc>`)) {
+              console.error("dist/sitemap.xml khong khop dia chi cu!");
+              process.exit(1);
+            }
+            if (!robots.includes(`Sitemap: ${LEGACY_URL}sitemap.xml`)) {
+              console.error("dist/robots.txt khong khop Sitemap dia chi cu!");
+              process.exit(1);
+            }
+
             const m = JSON.parse(fs.readFileSync("./dist/share-manifest.json", "utf8"));
             console.log("Nguon du lieu Open Graph:", m.source, "| Trang thai Firestore:", m.firestoreStatus);
             console.log("Tong so trang chia se OG rieng da tao:", m.count);
-            if (!m.count || m.count < 1) {
-              console.error("Khong co trang chia se Open Graph nao duoc tao!");
+            if (!m.count || m.count < 1 || m.baseUrl !== LEGACY_URL) {
+              console.error("dist/share-manifest.json khong hop le!");
               process.exit(1);
             }
             if (Array.isArray(m.failedSources) && m.failedSources.length > 0) {
               console.error("Open Graph co nguon Firestore truy van loi:", m.failedSources);
               process.exit(1);
             }
-          '
+            if (process.env.HAS_FIREBASE_PROJECT_ID === "true" && m.firestoreStatus !== "verified-complete") {
+              console.error("Open Graph chua xac minh day du tu Firestore:", m.firestoreStatus);
+              process.exit(1);
+            }
+          NODE
 
       - name: Kiem tra chi-doc nguon xuat ban GitHub Pages hien tai (KHONG tu y bat/doi nguon)
         id: pages_guard
         if: steps.repo_guard.outputs.is_main_website_repo == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          LEGACY_DISABLED: ${{ vars.LEGACY_PAGES_DEPLOY_DISABLED }}
         run: |
+          if [ "$LEGACY_DISABLED" = "true" ]; then
+            echo "can_deploy_pages=false" >> "$GITHUB_OUTPUT"
+            echo "pages_build_type=disabled_by_var" >> "$GITHUB_OUTPUT"
+            echo "::notice::Cong tac LEGACY_PAGES_DEPLOY_DISABLED=true dang BAT. Ngung xuat ban dia chi cu /truongthleloipongdrang/."
+            exit 0
+          fi
+
           API_URL="https://api.github.com/repos/${{ github.repository }}/pages"
           HTTP_CODE=$(curl -sS -o /tmp/pages_info.json -w "%{http_code}" \
             -H "Authorization: Bearer $GH_TOKEN" \
